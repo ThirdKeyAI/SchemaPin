@@ -1,12 +1,12 @@
 {
-  "schemapin_version": "1.3",
-  "skill_name": "SchemaPin",
-  "skill_hash": "sha256:e151dffd77606a47544ccadebe79709df450d213a5e59d229a6fcd30e54044c8",
-  "signature": "MEUCIQDRlzlTv3TA2feOcFfy54PhV7jqB6qgX6vsI/5DyTO7YQIgCw7crzolUAxYxh4cOMsNfX43zlm3hPIyfkglEMP0F7c=",
-  "signed_at": "2026-02-15T06:42:42Z",
+  "schemapin_version": "1.4",
+  "skill_name": "schemapin",
+  "skill_hash": "sha256:55a4aa7c1158aadaf606200867afd947a1386e8a47bff55b23a6d88523bf5b06",
+  "signature": "MEUCIQD6XBKnPGvLOBlfqCQY49936HKH6E74/Y/3gCxI0EJGEwIgH1A6w6t5pBIM8IA+OMoSjkFv9rITzrXBPZrzdqbyXB0=",
+  "signed_at": "2026-12-17T20:09:25Z",
   "domain": "schemapin.org",
   "signer_kid": "sha256:0fa46514f2ddce1503878d4594dd12617706de946a716cecd60533428b53f862",
   "file_manifest": {
-    "SKILL.md": "sha256:bdf1d349f6814030a60345028fa7b0dd9662104e605cdfabd14246291a8895d7"
+    "SKILL.md": "sha256:e7dfe4685ccf440d9a0a1f8857a23fd6a462d3f44cec37f5a30f39e9a1c6573f"
   }
 }
