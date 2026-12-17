@@ -11,7 +11,7 @@ except FileNotFoundError:
 
 setup(
     name="schemapin",
-    version="1.4.0a4",
+    version="1.4.0",
     author="ThirdKey",
     author_email="contact@thirdkey.ai",
     description="Cryptographic schema integrity verification for AI tools",

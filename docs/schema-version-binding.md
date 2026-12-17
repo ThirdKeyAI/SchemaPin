@@ -1,6 +1,6 @@
 # Schema Version Binding (`schema_version` + `previous_hash`)
 
-> **Status:** v1.4.0-alpha.2 — implemented in **Rust, Python, JavaScript, and Go**. All four implementations produce byte-identical wire format.
+> **Status:** stable since v1.4.0 — implemented in **Rust, Python, JavaScript, and Go**. All four implementations produce byte-identical wire format.
 
 A v1.3 signature pins a key to a tool, but a developer publishing a *new version* of the same tool has no way to declare it as such. Clients with the prior schema pinned can't tell whether the new bytes are an authorized v2.1.0 succeeding the v2.0.0 they trust, or an unauthorized substitution under the same name. ECDSA signatures alone don't help — both versions are validly signed by the same key.
 

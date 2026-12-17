@@ -108,7 +108,7 @@ Enable the feature in your `Cargo.toml`:
 
 ```toml
 [dependencies]
-schemapin = { version = "1.4.0-alpha.1", features = ["dns"] }
+schemapin = { version = "1.4.0", features = ["dns"] }
 ```
 
 ### Parsing a TXT record

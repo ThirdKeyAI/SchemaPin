@@ -20,7 +20,7 @@
 | **1.4.0-alpha.2** | 2026-05-01 | Schema version binding (`schema_version` + `previous_hash` lineage chain, all 4 langs) | **Shipped** |
 | **1.4.0-alpha.3** | 2026-05-16 | Canonicalization algorithm id + A2A verification context (all 4 langs) | **Shipped** |
 | **1.4.0-alpha.4** | 2026-06-21 | A2A trust-bundle distribution — bundle signing, merge, TOFU, JSON-RPC (all 4 langs) | **Shipped** |
-| **1.4.0** | Q3 2026 | Signature lifecycle, version binding, A2A trust — GA (items 7–8 moved to 1.5) | In progress |
+| **1.4.0** | 2026-12-16 | Signature lifecycle, version binding, A2A trust — GA (items 7–8 moved to 1.5), security audit fixes | **Shipped** |
 | **1.5.0** | Q4 2026 | Scan-aware signatures, cross-agent schema cache, multi-key endorsement, permissions, advanced revocation | Planning |
 
 ---
@@ -339,4 +339,4 @@ We welcome input on roadmap priorities:
 
 ---
 
-*Last updated: 2026-06-21 (v1.4.0-alpha.4 — A2A trust-bundle distribution across all four language implementations; items 7–8 descoped to v1.5.0)*
+*Last updated: 2026-12-16 (v1.4.0 stable release in all four languages; items 7–8 descoped to v1.5.0)*

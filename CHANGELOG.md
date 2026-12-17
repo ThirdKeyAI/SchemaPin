@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-16
+
 ### Supported runtimes
 
 - Python package builds and CI use setuptools 83.0.0 or later to include its
