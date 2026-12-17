@@ -5,7 +5,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from schemapin.core import SchemaPinCore
 from schemapin.crypto import KeyManager, SignatureManager
@@ -26,7 +26,7 @@ from schemapin.skill import SkillSigner
 from schemapin.utils import SchemaVerificationWorkflow
 
 
-def parse_signed_schema(text: str) -> Dict[str, Any]:
+def parse_signed_schema(text: str) -> dict[str, Any]:
     """Parse a signed-schema envelope, rejecting duplicate object keys.
 
     A lenient parser keeps the last of two duplicate keys, so the schema
@@ -40,7 +40,7 @@ def parse_signed_schema(text: str) -> Dict[str, Any]:
     return signed_schema
 
 
-def load_signed_schema(schema_path: Path) -> Dict[str, Any]:
+def load_signed_schema(schema_path: Path) -> dict[str, Any]:
     """Load and validate signed schema from file."""
     try:
         return parse_signed_schema(schema_path.read_text())
@@ -58,10 +58,10 @@ def load_public_key(key_path: Path) -> Any:
 
 
 def verify_with_public_key(
-    schema: Dict[str, Any],
+    schema: dict[str, Any],
     signature: str,
     public_key_path: Path
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Verify schema with provided public key."""
     public_key = load_public_key(public_key_path)
     schema_hash = SchemaPinCore.canonicalize_and_hash(schema)
@@ -80,7 +80,7 @@ def verify_with_public_key(
     }
 
 
-def _key_not_revoked(public_key_pem: str, domain: str, well_known: Dict[str, Any]) -> bool:
+def _key_not_revoked(public_key_pem: str, domain: str, well_known: dict[str, Any]) -> bool:
     """Fail-closed revocation check against an already fetched discovery document."""
     if PublicKeyDiscovery.check_key_revocation(
         public_key_pem, well_known.get('revoked_keys', [])
@@ -102,11 +102,11 @@ def _key_not_revoked(public_key_pem: str, domain: str, well_known: Dict[str, Any
 
 def _verify_first_use_interactive(
     workflow: SchemaVerificationWorkflow,
-    schema: Dict[str, Any],
+    schema: dict[str, Any],
     signature: str,
     domain: str,
     tool_id: str,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Prompt for a first-use key, then verify with (and pin) that same key.
 
     The discovery document is fetched once: the key shown in the prompt is
@@ -114,7 +114,7 @@ def _verify_first_use_interactive(
     """
     from schemapin.interactive import InteractivePinningManager, UserDecision
 
-    def failure(error: str) -> Dict[str, Any]:
+    def failure(error: str) -> dict[str, Any]:
         return {
             'valid': False,
             'pinned': False,
@@ -186,14 +186,14 @@ def _verify_first_use_interactive(
 
 
 def verify_with_discovery(
-    schema: Dict[str, Any],
+    schema: dict[str, Any],
     signature: str,
     domain: str,
-    tool_id: Optional[str] = None,
-    pinning_db: Optional[str] = None,
+    tool_id: str | None = None,
+    pinning_db: str | None = None,
     interactive: bool = False,
     auto_pin: bool = False
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Verify schema using discovery and optional pinning."""
     workflow = SchemaVerificationWorkflow(pinning_db)
 
@@ -240,13 +240,13 @@ class _RecordingResolver(SchemaResolver):
 
     def __init__(self, inner: SchemaResolver):
         self._inner = inner
-        self.discovery: Optional[Dict[str, Any]] = None
+        self.discovery: dict[str, Any] | None = None
 
-    def resolve_discovery(self, domain: str) -> Optional[Dict[str, Any]]:
+    def resolve_discovery(self, domain: str) -> dict[str, Any] | None:
         self.discovery = self._inner.resolve_discovery(domain)
         return self.discovery
 
-    def resolve_revocation(self, domain: str, discovery: Dict[str, Any]):
+    def resolve_revocation(self, domain: str, discovery: dict[str, Any]):
         return self._inner.resolve_revocation(domain, discovery)
 
 
@@ -292,12 +292,12 @@ class PersistentPinStore:
 def verify_skill_with_discovery(
     skill_dir: Path,
     domain: str,
-    tool_id: Optional[str] = None,
-    pinning_db: Optional[str] = None,
+    tool_id: str | None = None,
+    pinning_db: str | None = None,
     allow_expired: bool = False,
     allow_legacy_signatures: bool = False,
-    resolver: Optional[SchemaResolver] = None,
-) -> Dict[str, Any]:
+    resolver: SchemaResolver | None = None,
+) -> dict[str, Any]:
     """Verify a skill directory via discovery against the persistent pin store."""
     recording = _RecordingResolver(resolver or WellKnownResolver())
     pin_store = PersistentPinStore(KeyPinning(pinning_db), recording)
@@ -316,10 +316,10 @@ def verify_skill_with_discovery(
 
 
 def verify_batch_schemas(
-    schema_files: List[Path],
+    schema_files: list[Path],
     verification_method: str,
     **kwargs
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Verify multiple schema files."""
     results = []
 
@@ -355,7 +355,7 @@ def verify_batch_schemas(
     return results
 
 
-def display_verification_result(result: Dict[str, Any], verbose: bool = False) -> None:
+def display_verification_result(result: dict[str, Any], verbose: bool = False) -> None:
     """Display verification result in human-readable format."""
     file_info = f" ({result['file']})" if 'file' in result else ""
 

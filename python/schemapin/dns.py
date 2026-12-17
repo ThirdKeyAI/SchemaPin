@@ -31,7 +31,7 @@ Use :func:`parse_txt_record` to parse a raw TXT string and
 """
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from .crypto import KeyManager
 
@@ -47,7 +47,7 @@ class DnsTxtRecord:
 
     version: str
     fingerprint: str
-    kid: Optional[str] = None
+    kid: str | None = None
 
 
 def parse_txt_record(value: str) -> DnsTxtRecord:
@@ -65,9 +65,9 @@ def parse_txt_record(value: str) -> DnsTxtRecord:
             fields, when the version is not ``schemapin1``, when ``fp`` lacks
             the ``sha256:`` prefix, or when a field is missing ``=``.
     """
-    version: Optional[str] = None
-    kid: Optional[str] = None
-    fp: Optional[str] = None
+    version: str | None = None
+    kid: str | None = None
+    fp: str | None = None
 
     for raw_part in value.split(";"):
         part = raw_part.strip()
@@ -99,7 +99,7 @@ def parse_txt_record(value: str) -> DnsTxtRecord:
 
 
 def verify_dns_match(
-    discovery: Dict[str, Any], txt: DnsTxtRecord
+    discovery: dict[str, Any], txt: DnsTxtRecord
 ) -> None:
     """Cross-check the DNS TXT record's fingerprint against the discovery doc.
 
@@ -128,7 +128,7 @@ def txt_record_name(domain: str) -> str:
     return f"_schemapin.{domain.rstrip('.')}"
 
 
-def fetch_dns_txt(domain: str) -> Optional[DnsTxtRecord]:
+def fetch_dns_txt(domain: str) -> DnsTxtRecord | None:
     """Fetch and parse the ``_schemapin.{domain}`` TXT record.
 
     Requires the optional ``dnspython`` dependency. Install with::
@@ -179,7 +179,7 @@ def fetch_dns_txt(domain: str) -> Optional[DnsTxtRecord]:
         chunks = getattr(record, "strings", None) or []
         try:
             joined = "".join(
-                c.decode("utf-8", errors="replace") if isinstance(c, (bytes, bytearray)) else str(c)
+                c.decode("utf-8", errors="replace") if isinstance(c, bytes | bytearray) else str(c)
                 for c in chunks
             )
         except Exception:
@@ -188,7 +188,7 @@ def fetch_dns_txt(domain: str) -> Optional[DnsTxtRecord]:
     return _select_txt_record(values)
 
 
-def _select_txt_record(values: List[str]) -> Optional[DnsTxtRecord]:
+def _select_txt_record(values: list[str]) -> DnsTxtRecord | None:
     """Return the first value that :func:`parse_txt_record` accepts.
 
     Every record is offered to the parser, so the selection accepts exactly
@@ -197,7 +197,7 @@ def _select_txt_record(values: List[str]) -> Optional[DnsTxtRecord]:
     ``schemapin`` is raised (a malformed SchemaPin record is an error, not an
     absent one); unrelated TXT records are ignored.
     """
-    first_error: Optional[ValueError] = None
+    first_error: ValueError | None = None
     for value in values:
         try:
             return parse_txt_record(value)

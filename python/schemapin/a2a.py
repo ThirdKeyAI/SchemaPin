@@ -29,8 +29,8 @@ of ``agentpin.AllowedDomains.intersect(...)`` (``None`` or a list) directly
 into ``A2aVerificationContext(trusted_domains=...)``.
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Iterable, List, Optional
 
 
 @dataclass
@@ -57,7 +57,7 @@ class A2aVerificationContext:
 
     #: Caller-trusted domains. ``None`` means *unrestricted* (all domains
     #: trusted); a list restricts to its entries, so ``[]`` allows nothing.
-    trusted_domains: Optional[List[str]] = None
+    trusted_domains: list[str] | None = None
 
     @classmethod
     def unrestricted(cls, caller_agent_id: str) -> "A2aVerificationContext":
@@ -80,7 +80,7 @@ class A2aVerificationContext:
 # lockstep if the convention ever changes.
 
 
-def is_unrestricted(list_: Optional[Iterable[str]]) -> bool:
+def is_unrestricted(list_: Iterable[str] | None) -> bool:
     """``True`` when ``list_`` is ``None`` (no restriction).
 
     An empty list is NOT unrestricted: it allows nothing.
@@ -88,7 +88,7 @@ def is_unrestricted(list_: Optional[Iterable[str]]) -> bool:
     return list_ is None
 
 
-def allows(list_: Optional[Iterable[str]], domain: str) -> bool:
+def allows(list_: Iterable[str] | None, domain: str) -> bool:
     """``True`` when ``domain`` is permitted under ``list_``.
 
     ``None`` allows everything. A list allows ``domain`` when it exactly
@@ -103,8 +103,8 @@ def allows(list_: Optional[Iterable[str]], domain: str) -> bool:
 
 
 def intersect(
-    lhs: Optional[Iterable[str]], rhs: Optional[Iterable[str]]
-) -> Optional[List[str]]:
+    lhs: Iterable[str] | None, rhs: Iterable[str] | None
+) -> list[str] | None:
     """Intersection of two allow-lists.
 
     - ``unrestricted ∩ X = X``

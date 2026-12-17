@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from .core import SchemaPinCore
 from .crypto import KeyManager, SignatureManager
@@ -61,7 +61,7 @@ EXPIRATION_SKEW_SECONDS = 300
 CANONICALIZATION_V1 = "schemapin-v1"
 
 
-def check_canonicalization(algorithm: Optional[str]) -> Optional[str]:
+def check_canonicalization(algorithm: str | None) -> str | None:
     """Return ``None`` when ``algorithm`` is supported, or the offending value.
 
     ``None`` or ``"schemapin-v1"`` are equivalent and supported. Any other
@@ -78,7 +78,7 @@ class KeyPinningStatus:
     """Status of key pinning for a verification result."""
 
     status: str  # "first_use" or "pinned"
-    first_seen: Optional[str] = None
+    first_seen: str | None = None
 
 
 @dataclass
@@ -86,30 +86,30 @@ class VerificationResult:
     """Structured result from schema verification."""
 
     valid: bool
-    domain: Optional[str] = None
-    developer_name: Optional[str] = None
-    key_pinning: Optional[KeyPinningStatus] = None
-    error_code: Optional[ErrorCode] = None
-    error_message: Optional[str] = None
-    warnings: List[str] = field(default_factory=list)
+    domain: str | None = None
+    developer_name: str | None = None
+    key_pinning: KeyPinningStatus | None = None
+    error_code: ErrorCode | None = None
+    error_message: str | None = None
+    warnings: list[str] = field(default_factory=list)
     # v1.4: signature expiration metadata.
     #
     # ``expired`` is True only when the signature carried an ``expires_at``
     # that has already passed. ``valid`` remains True (degraded, not failed)
     # so callers can use this flag for confidence scoring or policy gating.
     expired: bool = False
-    expires_at: Optional[str] = None
+    expires_at: str | None = None
     # v1.4 alpha.2: schema_version + previous_hash lineage metadata, mirrored
     # from the signature when present. ``schema_version`` is the caller's
     # semver string identifying *this* version of the artifact. ``previous_hash``
     # is the ``sha256:<hex>`` of the prior signed version's ``skill_hash``
     # (pair with ``schemapin.skill.verify_chain`` to confirm lineage).
-    schema_version: Optional[str] = None
-    previous_hash: Optional[str] = None
+    schema_version: str | None = None
+    previous_hash: str | None = None
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Serialize to dictionary."""
-        d: Dict[str, Any] = {"valid": self.valid}
+        d: dict[str, Any] = {"valid": self.valid}
         if self.domain is not None:
             d["domain"] = self.domain
         if self.developer_name is not None:
@@ -138,7 +138,7 @@ class VerificationResult:
 
     def with_expiration_check(
         self,
-        expires_at: Optional[str],
+        expires_at: str | None,
         allow_expired: bool = False,
         skew_seconds: int = EXPIRATION_SKEW_SECONDS,
     ) -> "VerificationResult":
@@ -183,8 +183,8 @@ class VerificationResult:
 
     def with_lineage_metadata(
         self,
-        schema_version: Optional[str],
-        previous_hash: Optional[str],
+        schema_version: str | None,
+        previous_hash: str | None,
     ) -> "VerificationResult":
         """Copy v1.4 alpha.2 lineage fields onto this result.
 
@@ -207,7 +207,7 @@ _RFC3339_RE = re.compile(
 )
 
 
-def _parse_rfc3339(value: str) -> Optional[datetime]:
+def _parse_rfc3339(value: str) -> datetime | None:
     """Parse a strict RFC 3339 timestamp (``T`` separator, mandatory offset).
 
     Accepts ``...Z`` and ``...+HH:MM`` forms only. Date-only strings, local
@@ -235,7 +235,7 @@ class KeyPinStore:
     """
 
     def __init__(self) -> None:
-        self._pins: Dict[str, str] = {}
+        self._pins: dict[str, str] = {}
 
     def _key(self, tool_id: str, domain: str) -> str:
         return f"{tool_id}@{domain}"
@@ -279,7 +279,7 @@ class KeyPinStore:
             self.pin(tool_id, domain, fingerprint)
         return result
 
-    def get_pinned(self, tool_id: str, domain: str) -> Optional[str]:
+    def get_pinned(self, tool_id: str, domain: str) -> str | None:
         """Get the pinned fingerprint for a tool@domain, or None."""
         return self._pins.get(self._key(tool_id, domain))
 
@@ -301,14 +301,14 @@ class KeyPinStore:
 
 
 def verify_schema_offline(
-    schema: Dict[str, Any],
+    schema: dict[str, Any],
     signature_b64: str,
     domain: str,
     tool_id: str,
-    discovery: Dict[str, Any],
-    revocation: Optional[RevocationDocument],
+    discovery: dict[str, Any],
+    revocation: RevocationDocument | None,
     pin_store: KeyPinStore,
-    canonicalization: Optional[str] = None,
+    canonicalization: str | None = None,
 ) -> VerificationResult:
     """Verify a schema offline using pre-fetched discovery and revocation data.
 
@@ -448,15 +448,15 @@ def verify_schema_offline(
 
 
 def verify_schema_offline_with_dns(
-    schema: Dict[str, Any],
+    schema: dict[str, Any],
     signature_b64: str,
     domain: str,
     tool_id: str,
-    discovery: Dict[str, Any],
-    revocation: Optional[RevocationDocument],
+    discovery: dict[str, Any],
+    revocation: RevocationDocument | None,
     pin_store: KeyPinStore,
-    dns_txt: Optional[DnsTxtRecord],
-    canonicalization: Optional[str] = None,
+    dns_txt: DnsTxtRecord | None,
+    canonicalization: str | None = None,
 ) -> VerificationResult:
     """:func:`verify_schema_offline` plus a DNS TXT second-channel check.
 
@@ -488,7 +488,7 @@ def verify_schema_offline_with_dns(
 
 
 def verify_schema_with_resolver(
-    schema: Dict[str, Any],
+    schema: dict[str, Any],
     signature_b64: str,
     domain: str,
     tool_id: str,
@@ -551,15 +551,15 @@ A2A_MAX_DELEGATION_DEPTH = 3
 
 
 def verify_schema_for_a2a(
-    schema: Dict[str, Any],
+    schema: dict[str, Any],
     signature_b64: str,
     domain: str,
     tool_id: str,
-    discovery: Dict[str, Any],
-    revocation: Optional[RevocationDocument],
+    discovery: dict[str, Any],
+    revocation: RevocationDocument | None,
     pin_store: KeyPinStore,
     context,  # forward reference to schemapin.a2a.A2aVerificationContext
-    canonicalization: Optional[str] = None,
+    canonicalization: str | None = None,
 ) -> VerificationResult:
     """Verify a schema in the context of an A2A interaction (v1.4 alpha.3).
 

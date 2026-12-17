@@ -1,7 +1,7 @@
 """Tests for DNS TXT cross-verification (v1.4)."""
 
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any
 
 import pytest
 
@@ -21,7 +21,7 @@ from schemapin.verification import ErrorCode
 # ---------------------------------------------------------------------------
 
 
-def _make_keypair() -> Tuple[str, str]:
+def _make_keypair() -> tuple[str, str]:
     """Generate an ECDSA P-256 keypair and return (private_pem, public_pem)."""
     priv, pub = KeyManager.generate_keypair()
     return (
@@ -30,7 +30,7 @@ def _make_keypair() -> Tuple[str, str]:
     )
 
 
-def _create_skill_dir(base_path: Path, files: Dict[str, str]) -> Path:
+def _create_skill_dir(base_path: Path, files: dict[str, str]) -> Path:
     for rel, content in files.items():
         p = base_path / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -38,7 +38,7 @@ def _create_skill_dir(base_path: Path, files: Dict[str, str]) -> Path:
     return base_path
 
 
-def _discovery(pub_pem: str) -> Dict[str, Any]:
+def _discovery(pub_pem: str) -> dict[str, Any]:
     return {
         "schema_version": "1.4",
         "developer_name": "Test Dev",

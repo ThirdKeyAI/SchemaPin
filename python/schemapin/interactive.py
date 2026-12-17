@@ -1,9 +1,9 @@
 """Interactive key pinning interface for user prompts and decisions."""
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Callable, Dict, Optional
 
 from .crypto import KeyManager
 
@@ -52,9 +52,9 @@ class KeyInfo:
     fingerprint: str
     pem_data: str
     domain: str
-    developer_name: Optional[str] = None
-    pinned_at: Optional[str] = None
-    last_verified: Optional[str] = None
+    developer_name: str | None = None
+    pinned_at: str | None = None
+    last_verified: str | None = None
     is_revoked: bool = False
 
 
@@ -64,10 +64,10 @@ class PromptContext:
     prompt_type: PromptType
     tool_id: str
     domain: str
-    current_key: Optional[KeyInfo] = None
-    new_key: Optional[KeyInfo] = None
-    developer_info: Optional[Dict[str, str]] = None
-    security_warning: Optional[str] = None
+    current_key: KeyInfo | None = None
+    new_key: KeyInfo | None = None
+    developer_info: dict[str, str] | None = None
+    security_warning: str | None = None
 
 
 class InteractiveHandler(ABC):
@@ -243,7 +243,7 @@ class CallbackInteractiveHandler(InteractiveHandler):
 
     def __init__(self,
                  prompt_callback: Callable[[PromptContext], UserDecision],
-                 display_callback: Optional[Callable[[str], None]] = None):
+                 display_callback: Callable[[str], None] | None = None):
         """
         Initialize callback handler.
 
@@ -282,7 +282,7 @@ class CallbackInteractiveHandler(InteractiveHandler):
 class InteractivePinningManager:
     """Manages interactive key pinning with user prompts."""
 
-    def __init__(self, handler: Optional[InteractiveHandler] = None):
+    def __init__(self, handler: InteractiveHandler | None = None):
         """
         Initialize interactive pinning manager.
 
@@ -292,9 +292,9 @@ class InteractivePinningManager:
         self.handler = handler or ConsoleInteractiveHandler()
 
     def create_key_info(self, public_key_pem: str, domain: str,
-                       developer_name: Optional[str] = None,
-                       pinned_at: Optional[str] = None,
-                       last_verified: Optional[str] = None,
+                       developer_name: str | None = None,
+                       pinned_at: str | None = None,
+                       last_verified: str | None = None,
                        is_revoked: bool = False) -> KeyInfo:
         """
         Create KeyInfo object from public key data.
@@ -327,7 +327,7 @@ class InteractivePinningManager:
 
     def prompt_first_time_key(self, tool_id: str, domain: str,
                              public_key_pem: str,
-                             developer_info: Optional[Dict[str, str]] = None) -> UserDecision:
+                             developer_info: dict[str, str] | None = None) -> UserDecision:
         """
         Prompt user for first-time key encounter.
 
@@ -355,8 +355,8 @@ class InteractivePinningManager:
 
     def prompt_key_change(self, tool_id: str, domain: str,
                          current_key_pem: str, new_key_pem: str,
-                         current_key_info: Optional[Dict[str, str]] = None,
-                         developer_info: Optional[Dict[str, str]] = None) -> UserDecision:
+                         current_key_info: dict[str, str] | None = None,
+                         developer_info: dict[str, str] | None = None) -> UserDecision:
         """
         Prompt user for key change.
 
@@ -396,7 +396,7 @@ class InteractivePinningManager:
 
     def prompt_revoked_key(self, tool_id: str, domain: str,
                           revoked_key_pem: str,
-                          key_info: Optional[Dict[str, str]] = None) -> UserDecision:
+                          key_info: dict[str, str] | None = None) -> UserDecision:
         """
         Prompt user for revoked key detection.
 

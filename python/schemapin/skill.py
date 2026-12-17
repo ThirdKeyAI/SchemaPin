@@ -40,7 +40,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any
 
 from .core import SchemaPinCore
 from .crypto import KeyManager, SignatureManager
@@ -117,25 +117,25 @@ class SignOptions:
         SkillSigner.sign_with_options(skill_dir, priv_pem, "example.com", opts)
     """
 
-    signer_kid: Optional[str] = None
-    skill_name: Optional[str] = None
-    expires_in: Optional[timedelta] = None
+    signer_kid: str | None = None
+    skill_name: str | None = None
+    expires_in: timedelta | None = None
     # Caller-supplied semver string identifying *this* version of the signed
     # artifact. Surfaced via VerificationResult for policy use.
-    schema_version: Optional[str] = None
+    schema_version: str | None = None
     # ``sha256:<hex>`` of the prior signed version's ``skill_hash``, forming a
     # hash chain. Pair with :func:`verify_chain` / :class:`LineageStore`.
-    previous_hash: Optional[str] = None
+    previous_hash: str | None = None
     # Canonicalization algorithm identifier written to the signature. ``None``
     # is wire-equivalent to the implicit "schemapin-v1" default.
-    canonicalization: Optional[str] = None
+    canonicalization: str | None = None
 
 
 def _be64(n: int) -> bytes:
     return n.to_bytes(8, "big")
 
 
-def _version_tuple(version: Any) -> Optional[Tuple[int, int]]:
+def _version_tuple(version: Any) -> tuple[int, int] | None:
     """Parse ``"major.minor"`` into a tuple, or ``None`` when malformed."""
     if not isinstance(version, str):
         return None
@@ -192,8 +192,8 @@ class SkillSigner:
 
     @staticmethod
     def canonicalize_skill(
-        skill_dir: Union[str, Path],
-    ) -> Tuple[bytes, Dict[str, str]]:
+        skill_dir: str | Path,
+    ) -> tuple[bytes, dict[str, str]]:
         """Walk a skill directory deterministically and compute the v2 root hash.
 
         Algorithm (spec section 4b):
@@ -222,7 +222,7 @@ class SkillSigner:
         if not skill_path.is_dir():
             raise SkillCanonicalizationError(f"not a directory: {skill_dir}")
         skill_path = skill_path.resolve()
-        entries: List[Tuple[str, bytes]] = []
+        entries: list[tuple[str, bytes]] = []
         total = 0
 
         for dirpath, dirnames, filenames in os.walk(
@@ -271,7 +271,7 @@ class SkillSigner:
 
         entries.sort(key=lambda e: e[0])
         root = hashlib.sha256()
-        manifest: Dict[str, str] = {}
+        manifest: dict[str, str] = {}
         for rel_str, digest in entries:
             path_bytes = rel_str.encode("utf-8")
             root.update(_be64(len(path_bytes)))
@@ -282,8 +282,8 @@ class SkillSigner:
 
     @staticmethod
     def canonicalize_skill_v1(
-        skill_dir: Union[str, Path],
-    ) -> Tuple[bytes, Dict[str, str]]:
+        skill_dir: str | Path,
+    ) -> tuple[bytes, dict[str, str]]:
         """Legacy (``schemapin_version: "1.3"``) skill canonicalization.
 
         Kept only so that pre-1.4 signatures still verify. Per-file digest is
@@ -294,7 +294,7 @@ class SkillSigner:
         for new signatures.
         """
         skill_path = Path(skill_dir).resolve()
-        manifest: Dict[str, str] = {}
+        manifest: dict[str, str] = {}
         total = 0
 
         for dirpath, dirnames, filenames in os.walk(skill_path, onerror=_walk_error):
@@ -323,7 +323,7 @@ class SkillSigner:
         return root_hash, manifest
 
     @staticmethod
-    def parse_skill_name(skill_dir: Union[str, Path]) -> str:
+    def parse_skill_name(skill_dir: str | Path) -> str:
         """Extract the skill name from SKILL.md frontmatter.
 
         Falls back to the directory basename if SKILL.md is missing or
@@ -352,8 +352,8 @@ class SkillSigner:
 
     @staticmethod
     def load_signature(
-        skill_dir: Union[str, Path],
-    ) -> Dict[str, Any]:
+        skill_dir: str | Path,
+    ) -> dict[str, Any]:
         """Read and parse the .schemapin.sig file from a skill directory.
 
         Raises:
@@ -380,7 +380,7 @@ class SkillSigner:
         return data
 
     @staticmethod
-    def signing_input(signature_data: Dict[str, Any]) -> bytes:
+    def signing_input(signature_data: dict[str, Any]) -> bytes:
         """Build the canonical bytes a v1.4 signature covers.
 
         Takes the known signature fields (unknown fields are ignored and
@@ -390,7 +390,7 @@ class SkillSigner:
         Raises:
             ValueError: if a required field is missing or has the wrong type.
         """
-        doc: Dict[str, Any] = {}
+        doc: dict[str, Any] = {}
         for key in _REQUIRED_FIELDS:
             if key == "signature":
                 continue
@@ -413,12 +413,12 @@ class SkillSigner:
 
     @staticmethod
     def sign_skill(
-        skill_dir: Union[str, Path],
+        skill_dir: str | Path,
         private_key_pem: str,
         domain: str,
-        signer_kid: Optional[str] = None,
-        skill_name: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        signer_kid: str | None = None,
+        skill_name: str | None = None,
+    ) -> dict[str, Any]:
         """Canonicalize a skill directory, sign, and write .schemapin.sig.
 
         Convenience wrapper over :meth:`sign_with_options`.
@@ -443,11 +443,11 @@ class SkillSigner:
 
     @staticmethod
     def sign_with_options(
-        skill_dir: Union[str, Path],
+        skill_dir: str | Path,
         private_key_pem: str,
         domain: str,
         options: SignOptions,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Sign a skill directory and write a v1.4 signature document.
 
         The whole document (including ``expires_at`` when
@@ -475,11 +475,11 @@ class SkillSigner:
 
         now = datetime.now(timezone.utc)
         signed_at = _format_rfc3339(now)
-        expires_at: Optional[str] = None
+        expires_at: str | None = None
         if options.expires_in is not None:
             expires_at = _format_rfc3339(now + options.expires_in)
 
-        sig_doc: Dict[str, Any] = {
+        sig_doc: dict[str, Any] = {
             "schemapin_version": SCHEMAPIN_VERSION,
             "skill_name": skill_name,
             "skill_hash": f"sha256:{root_hash.hex()}",
@@ -510,13 +510,13 @@ class SkillSigner:
 
     @staticmethod
     def verify_skill_offline(
-        skill_dir: Union[str, Path],
-        discovery: Dict[str, Any],
-        signature_data: Optional[Dict[str, Any]] = None,
-        revocation_doc: Optional[RevocationDocument] = None,
-        pin_store: Optional[KeyPinStore] = None,
-        tool_id: Optional[str] = None,
-        domain: Optional[str] = None,
+        skill_dir: str | Path,
+        discovery: dict[str, Any],
+        signature_data: dict[str, Any] | None = None,
+        revocation_doc: RevocationDocument | None = None,
+        pin_store: KeyPinStore | None = None,
+        tool_id: str | None = None,
+        domain: str | None = None,
         allow_expired: bool = False,
         allow_legacy_signatures: bool = False,
     ) -> VerificationResult:
@@ -568,7 +568,7 @@ class SkillSigner:
             )
 
         # Step 2: Domain binding
-        warnings: List[str] = []
+        warnings: list[str] = []
         if domain is not None:
             try:
                 domain = validate_domain(domain)
@@ -649,7 +649,7 @@ class SkillSigner:
             )
 
         # Step 4: Check revocation
-        simple_revoked: List[str] = discovery.get("revoked_keys", [])
+        simple_revoked: list[str] = discovery.get("revoked_keys", [])
         try:
             check_revocation_combined(simple_revoked, revocation_doc, fingerprint)
         except ValueError as e:
@@ -661,7 +661,7 @@ class SkillSigner:
             )
 
         # Step 5: TOFU pin check (read-only until the signature verifies)
-        pin_result: Optional[str] = None
+        pin_result: str | None = None
         if pin_store is not None:
             pin_result = pin_store.check(tool_id, domain, fingerprint)
             if pin_result == "changed":
@@ -745,14 +745,14 @@ class SkillSigner:
 
     @staticmethod
     def verify_skill_offline_with_dns(
-        skill_dir: Union[str, Path],
-        discovery: Dict[str, Any],
-        signature_data: Optional[Dict[str, Any]] = None,
-        revocation_doc: Optional[RevocationDocument] = None,
-        pin_store: Optional[KeyPinStore] = None,
-        tool_id: Optional[str] = None,
-        dns_txt: Optional[DnsTxtRecord] = None,
-        domain: Optional[str] = None,
+        skill_dir: str | Path,
+        discovery: dict[str, Any],
+        signature_data: dict[str, Any] | None = None,
+        revocation_doc: RevocationDocument | None = None,
+        pin_store: KeyPinStore | None = None,
+        tool_id: str | None = None,
+        dns_txt: DnsTxtRecord | None = None,
+        domain: str | None = None,
         allow_expired: bool = False,
         allow_legacy_signatures: bool = False,
     ) -> VerificationResult:
@@ -787,11 +787,11 @@ class SkillSigner:
 
     @staticmethod
     def verify_skill_with_resolver(
-        skill_dir: Union[str, Path],
+        skill_dir: str | Path,
         domain: str,
-        resolver: Optional[SchemaResolver] = None,
-        pin_store: Optional[KeyPinStore] = None,
-        tool_id: Optional[str] = None,
+        resolver: SchemaResolver | None = None,
+        pin_store: KeyPinStore | None = None,
+        tool_id: str | None = None,
         allow_expired: bool = False,
         allow_unreachable_revocation: bool = False,
         allow_legacy_signatures: bool = False,
@@ -890,9 +890,9 @@ class SkillSigner:
 
     @staticmethod
     def detect_tampered_files(
-        current_manifest: Dict[str, str],
-        signed_manifest: Dict[str, str],
-    ) -> Dict[str, List[str]]:
+        current_manifest: dict[str, str],
+        signed_manifest: dict[str, str],
+    ) -> dict[str, list[str]]:
         """Compare current file manifest against the signed manifest.
 
         Only meaningful for ``schemapin_version >= "1.4"`` documents, whose
@@ -939,7 +939,7 @@ class ChainError(ValueError):
     """
 
 
-def verify_chain(current: Dict[str, Any], previous: Dict[str, Any]) -> None:
+def verify_chain(current: dict[str, Any], previous: dict[str, Any]) -> None:
     """Verify ``current`` is the legitimate successor of ``previous``.
 
     Checks ``current["previous_hash"] == previous["skill_hash"]``.

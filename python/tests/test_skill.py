@@ -4,7 +4,7 @@ import json
 import os
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any
 
 import pytest
 
@@ -30,7 +30,7 @@ from schemapin.verification import ErrorCode, KeyPinStore
 # ---------------------------------------------------------------------------
 
 
-def _make_keypair() -> Tuple[str, str]:
+def _make_keypair() -> tuple[str, str]:
     """Generate an ECDSA P-256 keypair and return (private_pem, public_pem)."""
     priv, pub = KeyManager.generate_keypair()
     return (
@@ -40,7 +40,7 @@ def _make_keypair() -> Tuple[str, str]:
 
 
 def _create_skill_dir(
-    base_path: Path, files: Dict[str, str]
+    base_path: Path, files: dict[str, str]
 ) -> Path:
     """Create a temporary skill directory with the given file contents.
 
@@ -53,7 +53,7 @@ def _create_skill_dir(
     return base_path
 
 
-def _discovery(pub_pem: str) -> Dict[str, Any]:
+def _discovery(pub_pem: str) -> dict[str, Any]:
     """Build a minimal valid discovery document."""
     return {
         "schema_version": "1.3",
@@ -863,7 +863,7 @@ class TestSchemaVersionBinding:
 # ---------------------------------------------------------------------------
 
 
-def _sign_legacy_v13(skill: Path, priv_pem: str, domain: str) -> Dict[str, Any]:
+def _sign_legacy_v13(skill: Path, priv_pem: str, domain: str) -> dict[str, Any]:
     """Produce a pre-1.4 root-hash-only signature document for compatibility tests."""
     root_hash, manifest = SkillSigner.canonicalize_skill_v1(skill)
     priv = KeyManager.load_private_key_pem(priv_pem)

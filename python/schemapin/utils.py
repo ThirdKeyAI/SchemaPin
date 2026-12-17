@@ -1,6 +1,6 @@
 """Utility functions for SchemaPin operations."""
 
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from .core import SchemaPinCore
 from .crypto import KeyManager, SignatureManager
@@ -21,7 +21,7 @@ class SchemaSigningWorkflow:
         """
         self.private_key = KeyManager.load_private_key_pem(private_key_pem)
 
-    def sign_schema(self, schema: Dict[str, Any]) -> str:
+    def sign_schema(self, schema: dict[str, Any]) -> str:
         """
         Sign a tool schema and return Base64 signature.
 
@@ -46,7 +46,7 @@ class SchemaVerificationWorkflow:
         structured :class:`~schemapin.verification.VerificationResult`.
     """
 
-    def __init__(self, pinning_db_path: Optional[str] = None):
+    def __init__(self, pinning_db_path: str | None = None):
         """
         Initialize verification workflow.
 
@@ -58,12 +58,12 @@ class SchemaVerificationWorkflow:
 
     def verify_schema(
         self,
-        schema: Dict[str, Any],
+        schema: dict[str, Any],
         signature_b64: str,
         tool_id: str,
         domain: str,
         auto_pin: bool = False
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """
         Verify schema signature with key pinning support.
 
@@ -147,7 +147,7 @@ class SchemaVerificationWorkflow:
         self,
         tool_id: str,
         domain: str,
-        developer_name: Optional[str] = None
+        developer_name: str | None = None
     ) -> bool:
         """
         Manually pin key for a tool.
@@ -169,11 +169,11 @@ class SchemaVerificationWorkflow:
 def create_well_known_response(
     public_key_pem: str,
     developer_name: str,
-    contact: Optional[str] = None,
-    revoked_keys: Optional[List[str]] = None,
+    contact: str | None = None,
+    revoked_keys: list[str] | None = None,
     schema_version: str = "1.2",
-    revocation_endpoint: Optional[str] = None,
-) -> Dict[str, Any]:
+    revocation_endpoint: str | None = None,
+) -> dict[str, Any]:
     """
     Create .well-known/schemapin.json response structure.
 

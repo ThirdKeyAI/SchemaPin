@@ -6,7 +6,7 @@ import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 from schemapin.core import SchemaPinCore
 from schemapin.crypto import KeyManager
@@ -23,7 +23,7 @@ def load_private_key(key_path: Path, key_type: str = 'auto') -> Any:
         raise ValueError(f"Failed to load private key from {key_path}: {e}")
 
 
-def load_schema(schema_path: Path) -> Dict[str, Any]:
+def load_schema(schema_path: Path) -> dict[str, Any]:
     """Load and validate JSON schema from file."""
     try:
         schema_data = schema_path.read_text()
@@ -41,7 +41,7 @@ def load_schema(schema_path: Path) -> Dict[str, Any]:
         raise ValueError(f"Failed to load schema from {schema_path}: {e}")
 
 
-def validate_schema_format(schema: Dict[str, Any]) -> bool:
+def validate_schema_format(schema: dict[str, Any]) -> bool:
     """Basic validation of schema format."""
     # Check for common schema fields
     if 'type' not in schema and '$schema' not in schema:
@@ -50,10 +50,10 @@ def validate_schema_format(schema: Dict[str, Any]) -> bool:
 
 
 def create_signed_schema(
-    schema: Dict[str, Any],
+    schema: dict[str, Any],
     signature: str,
-    metadata: Optional[Dict[str, Any]] = None
-) -> Dict[str, Any]:
+    metadata: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Create signed schema with signature and metadata."""
     signed_schema = {
         'schema': schema,
@@ -70,10 +70,10 @@ def create_signed_schema(
 def process_single_schema(
     schema_path: Path,
     private_key: Any,
-    output_path: Optional[Path] = None,
-    metadata: Optional[Dict[str, Any]] = None,
+    output_path: Path | None = None,
+    metadata: dict[str, Any] | None = None,
     validate_format: bool = True
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Process a single schema file."""
     # Load schema
     schema = load_schema(schema_path)

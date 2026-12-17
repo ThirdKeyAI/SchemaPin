@@ -5,7 +5,7 @@ no redirects, capped bodies, timeouts. Domains are validated with
 :func:`schemapin.domain.validate_domain` before a URL is built.
 """
 
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from .crypto import KeyManager
 from .domain import InvalidDomainError, validate_domain, validate_revocation_endpoint
@@ -44,7 +44,7 @@ class PublicKeyDiscovery:
         return f"https://{domain}/.well-known/schemapin.json"
 
     @staticmethod
-    def validate_well_known_response(response_data: Dict[str, Any]) -> bool:
+    def validate_well_known_response(response_data: dict[str, Any]) -> bool:
         """
         Validate .well-known response structure.
 
@@ -60,7 +60,7 @@ class PublicKeyDiscovery:
         return all(field in response_data for field in required_fields)
 
     @classmethod
-    def fetch_well_known(cls, domain: str, timeout: int = DEFAULT_TIMEOUT) -> Optional[Dict[str, Any]]:
+    def fetch_well_known(cls, domain: str, timeout: int = DEFAULT_TIMEOUT) -> dict[str, Any] | None:
         """
         Fetch and validate .well-known/schemapin.json from domain.
 
@@ -81,7 +81,7 @@ class PublicKeyDiscovery:
         return None
 
     @classmethod
-    def get_public_key_pem(cls, domain: str, timeout: int = DEFAULT_TIMEOUT) -> Optional[str]:
+    def get_public_key_pem(cls, domain: str, timeout: int = DEFAULT_TIMEOUT) -> str | None:
         """
         Get public key PEM from domain's .well-known endpoint.
 
@@ -98,7 +98,7 @@ class PublicKeyDiscovery:
         return None
 
     @classmethod
-    def check_key_revocation(cls, public_key_pem: str, revoked_keys: List[str]) -> bool:
+    def check_key_revocation(cls, public_key_pem: str, revoked_keys: list[str]) -> bool:
         """
         Check if a public key is in the revocation list.
 
@@ -120,7 +120,7 @@ class PublicKeyDiscovery:
         return fingerprint in revoked_keys
 
     @classmethod
-    def get_revoked_keys(cls, domain: str, timeout: int = DEFAULT_TIMEOUT) -> Optional[List[str]]:
+    def get_revoked_keys(cls, domain: str, timeout: int = DEFAULT_TIMEOUT) -> list[str] | None:
         """
         Get revoked keys list from domain's .well-known endpoint.
 
@@ -185,7 +185,7 @@ class PublicKeyDiscovery:
         return True
 
     @classmethod
-    def get_developer_info(cls, domain: str, timeout: int = DEFAULT_TIMEOUT) -> Optional[Dict[str, str]]:
+    def get_developer_info(cls, domain: str, timeout: int = DEFAULT_TIMEOUT) -> dict[str, str] | None:
         """
         Get developer information from .well-known endpoint.
 

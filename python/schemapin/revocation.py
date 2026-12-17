@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 
 class RevocationFetchError(RuntimeError):
@@ -31,7 +31,7 @@ class RevokedKey:
     revoked_at: str
     reason: RevocationReason
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Serialize to dictionary."""
         return {
             "fingerprint": self.fingerprint,
@@ -40,7 +40,7 @@ class RevokedKey:
         }
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> "RevokedKey":
+    def from_dict(cls, data: dict[str, Any]) -> "RevokedKey":
         """Deserialize from dictionary."""
         return cls(
             fingerprint=data["fingerprint"],
@@ -56,9 +56,9 @@ class RevocationDocument:
     schemapin_version: str
     domain: str
     updated_at: str
-    revoked_keys: List[RevokedKey] = field(default_factory=list)
+    revoked_keys: list[RevokedKey] = field(default_factory=list)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Serialize to dictionary."""
         return {
             "schemapin_version": self.schemapin_version,
@@ -68,7 +68,7 @@ class RevocationDocument:
         }
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> "RevocationDocument":
+    def from_dict(cls, data: dict[str, Any]) -> "RevocationDocument":
         """Deserialize from dictionary."""
         return cls(
             schemapin_version=data["schemapin_version"],
@@ -118,8 +118,8 @@ def check_revocation(doc: RevocationDocument, fingerprint: str) -> None:
 
 
 def check_revocation_combined(
-    simple_revoked: Optional[List[str]],
-    revocation_doc: Optional[RevocationDocument],
+    simple_revoked: list[str] | None,
+    revocation_doc: RevocationDocument | None,
     fingerprint: str,
 ) -> None:
     """Check revocation against both simple list and standalone document.
