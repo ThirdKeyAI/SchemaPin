@@ -19,7 +19,7 @@ import (
 	"github.com/ThirdKeyAi/schemapin/go/pkg/discovery"
 	domainpkg "github.com/ThirdKeyAi/schemapin/go/pkg/domain"
 	"github.com/ThirdKeyAi/schemapin/go/pkg/interactive"
-	"github.com/ThirdKeyAi/schemapin/go/pkg/pinning"
+	"github.com/ThirdKeyAi/schemapin/go/pkg/pinning" //nolint:staticcheck // the CLI keeps the legacy PEM-by-tool pin store
 )
 
 var (

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/ThirdKeyAi/schemapin/go/pkg/crypto"
-	"github.com/ThirdKeyAi/schemapin/go/pkg/pinning"
+	"github.com/ThirdKeyAi/schemapin/go/pkg/pinning" //nolint:staticcheck // covers the legacy pin store
 	"github.com/ThirdKeyAi/schemapin/go/pkg/utils"
 )
 
@@ -93,7 +93,7 @@ func TestEndToEndWorkflow(t *testing.T) {
 	}
 
 	// Step 6: Verify key is pinned
-	if !keyPinning.IsKeyPinned(toolID) {
+	if !keyPinning.IsKeyPinned(toolID) { //nolint:staticcheck // covers the deprecated tool-id-only lookup
 		t.Fatal("Key should be pinned")
 	}
 
@@ -331,7 +331,7 @@ func TestInteractivePinning(t *testing.T) {
 	}
 
 	// Verify key is pinned
-	if !keyPinning.IsKeyPinned(toolID) {
+	if !keyPinning.IsKeyPinned(toolID) { //nolint:staticcheck // covers the deprecated tool-id-only lookup
 		t.Fatal("Key should be pinned")
 	}
 

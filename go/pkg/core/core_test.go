@@ -405,8 +405,7 @@ func TestCanonicalizeLiteralHTMLChars(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "{\"s\":\"a < b && c > d\",\"u\":  \"}"
-	want = "{\"s\":\"a < b && c > d\",\"u\":\"  \"}"
+	want := "{\"s\":\"a < b && c > d\",\"u\":\"  \"}"
 	if got != want {
 		t.Fatalf("got %q want %q", got, want)
 	}

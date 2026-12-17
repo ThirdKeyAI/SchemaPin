@@ -8,7 +8,7 @@ import (
 
 	"github.com/ThirdKeyAi/schemapin/go/pkg/core"
 	"github.com/ThirdKeyAi/schemapin/go/pkg/crypto"
-	"github.com/ThirdKeyAi/schemapin/go/pkg/pinning"
+	"github.com/ThirdKeyAi/schemapin/go/pkg/pinning" //nolint:staticcheck // tests the CLI's legacy pin store
 )
 
 type testKey struct{ pubPEM, signature string }
