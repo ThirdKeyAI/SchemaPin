@@ -11,24 +11,25 @@ that scoping data; pair it with :func:`schemapin.verification.verify_schema_for_
 AllowedDomains convention
 -------------------------
 
-The allow-list semantics follow AgentPin v0.3 exactly:
+The allow-list is a tri-state, mirroring AgentPin v0.4 (§4.11):
 
-    An empty ``trusted_domains`` list means *unrestricted* — all domains
-    trusted. This is the opposite of the naïve set-theoretic interpretation
-    (where an empty set allows nothing) but it matches the existing v1.3
-    behaviour where an *omitted* ``allowed_domains`` field allowed all
-    domains.
+- ``None`` (field absent on the wire) means *unrestricted*: all domains
+  trusted.
+- A list means *restricted to the listed entries*, so an empty list allows
+  **nothing**.
+
+Keeping the two apart is what makes :func:`intersect` safe: two disjoint
+allow-lists intersect to ``[]``, which denies every domain.
 
 SchemaPin defines these helpers locally rather than depending on the
 ``agentpin`` Python package — keeping SchemaPin self-contained for users
 who only consume tool-integrity, and avoiding a circular trust-stack
-dependency. Callers who *do* install both packages can pass the result of
-``agentpin.AllowedDomains.intersect(...)`` directly into
-``A2aVerificationContext(trusted_domains=...)`` — the wire and in-memory
-shapes are identical.
+dependency. Callers who *do* install both packages can pass the wire form
+of ``agentpin.AllowedDomains.intersect(...)`` (``None`` or a list) directly
+into ``A2aVerificationContext(trusted_domains=...)``.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Iterable, List, Optional
 
 
@@ -54,9 +55,9 @@ class A2aVerificationContext:
     #: uses ``trusted_domains`` vs. tool provider domain.
     originating_domain: str = ""
 
-    #: Caller-trusted domains. Uses the AgentPin convention: an empty list
-    #: means *unrestricted* (all domains trusted), not "deny-all".
-    trusted_domains: List[str] = field(default_factory=list)
+    #: Caller-trusted domains. ``None`` means *unrestricted* (all domains
+    #: trusted); a list restricts to its entries, so ``[]`` allows nothing.
+    trusted_domains: Optional[List[str]] = None
 
     @classmethod
     def unrestricted(cls, caller_agent_id: str) -> "A2aVerificationContext":
@@ -65,7 +66,7 @@ class A2aVerificationContext:
             caller_agent_id=caller_agent_id,
             delegation_depth=0,
             originating_domain="",
-            trusted_domains=[],
+            trusted_domains=None,
         )
 
 
@@ -79,48 +80,52 @@ class A2aVerificationContext:
 # lockstep if the convention ever changes.
 
 
-def is_unrestricted(list_: Optional[List[str]]) -> bool:
-    """``True`` when ``list_`` is empty (no restriction)."""
-    return not list_
+def is_unrestricted(list_: Optional[Iterable[str]]) -> bool:
+    """``True`` when ``list_`` is ``None`` (no restriction).
+
+    An empty list is NOT unrestricted: it allows nothing.
+    """
+    return list_ is None
 
 
-def allows(list_: Optional[List[str]], domain: str) -> bool:
+def allows(list_: Optional[Iterable[str]], domain: str) -> bool:
     """``True`` when ``domain`` is permitted under ``list_``.
 
-    An empty ``list_`` allows everything. A non-empty list allows ``domain``
-    when it exactly matches an entry OR matches one of the entry's wildcard
-    patterns. Pattern matching follows AgentPin spec §5.5: a leading ``*.``
-    matches any subdomain (e.g. ``*.client.com`` matches ``api.client.com``
-    but not ``client.com`` itself).
+    ``None`` allows everything. A list allows ``domain`` when it exactly
+    matches an entry OR matches one of the entry's wildcard patterns; an
+    empty list allows nothing. Pattern matching follows AgentPin spec §5.5:
+    a leading ``*.`` matches any subdomain (e.g. ``*.client.com`` matches
+    ``api.client.com`` but not ``client.com`` itself).
     """
-    if is_unrestricted(list_):
+    if list_ is None:
         return True
     return any(_pattern_matches(p, domain) for p in list_)
 
 
-def intersect(lhs: Optional[Iterable[str]], rhs: Optional[Iterable[str]]) -> List[str]:
-    """Intersection of two allow-lists honouring the ``empty = unrestricted``
-    convention.
+def intersect(
+    lhs: Optional[Iterable[str]], rhs: Optional[Iterable[str]]
+) -> Optional[List[str]]:
+    """Intersection of two allow-lists.
 
     - ``unrestricted ∩ X = X``
     - ``X ∩ unrestricted = X``
-    - Otherwise: literal set intersection (string equality; no wildcard
-      expansion), preserving the order of ``lhs``.
+    - Otherwise: every entry of either side that the other side allows
+      (pattern-aware, so ``*.a.com ∩ api.a.com = api.a.com``), entries of
+      ``lhs`` first, without duplicates.
 
-    An intersection that yields an empty list from two non-empty inputs is
-    *re-interpreted as unrestricted* under the same convention — see
-    AgentPin spec §4.11.4. Callers needing to distinguish "intentionally
-    restricted to nothing" from "no restriction" must track that outside
-    the allow-list value.
+    Two restricted lists with no overlap intersect to ``[]``, which allows
+    nothing. It is never re-interpreted as unrestricted; ``None`` is
+    returned only when both inputs are ``None``.
     """
-    lhs_list = list(lhs) if lhs is not None else []
-    rhs_list = list(rhs) if rhs is not None else []
-    if is_unrestricted(lhs_list):
-        return list(rhs_list)
-    if is_unrestricted(rhs_list):
-        return list(lhs_list)
-    rhs_set = set(rhs_list)
-    return [d for d in lhs_list if d in rhs_set]
+    if lhs is None:
+        return None if rhs is None else list(rhs)
+    if rhs is None:
+        return list(lhs)
+    lhs_list = list(lhs)
+    rhs_list = list(rhs)
+    narrowed = [d for d in lhs_list if allows(rhs_list, d)]
+    narrowed += [d for d in rhs_list if allows(lhs_list, d)]
+    return list(dict.fromkeys(narrowed))
 
 
 def _pattern_matches(pattern: str, domain: str) -> bool:
@@ -130,6 +135,8 @@ def _pattern_matches(pattern: str, domain: str) -> bool:
     NOT ``example.com`` itself. Anything without a leading ``*.`` is a
     literal equality check.
     """
+    if not isinstance(pattern, str) or not isinstance(domain, str):
+        return False
     if pattern.startswith("*."):
         suffix = pattern[2:]
         if len(domain) <= len(suffix):

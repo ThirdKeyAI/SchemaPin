@@ -138,9 +138,14 @@ func TestCrossLanguageSkillFixtureLegacyV13(t *testing.T) {
 	if !reflect.DeepEqual(manifest, exp.LegacyV13.FileManifest) {
 		t.Fatalf("legacy manifest mismatch")
 	}
+	// Legacy signatures are refused unless the caller opts in.
 	r := VerifySkillOfflineWithOptions(dir, &exp.Discovery, nil, nil, nil, VerifyOptions{Domain: exp.Domain})
+	if r.Valid || r.ErrorCode != verification.ErrSignatureInvalid {
+		t.Fatalf("legacy fixture must fail by default with signature_invalid: %+v", r)
+	}
+	r = VerifySkillOfflineWithOptions(dir, &exp.Discovery, nil, nil, nil, VerifyOptions{Domain: exp.Domain, AllowLegacySignatures: true})
 	if !r.Valid {
-		t.Fatalf("legacy fixture must verify: %+v", r)
+		t.Fatalf("legacy fixture must verify when opted in: %+v", r)
 	}
 	found := false
 	for _, w := range r.Warnings {

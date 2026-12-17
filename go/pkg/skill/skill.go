@@ -26,7 +26,9 @@
 //   - Entries hashed as SHA-256(path || content), root hash SHA-256 of the
 //     concatenated hex digests, symlinks silently skipped, and the signature
 //     covers only the 32-byte root hash. None of the metadata fields are
-//     signed; verifiers surface a legacy_signature_format warning.
+//     signed. Legacy documents are refused unless the caller sets
+//     VerifyOptions.AllowLegacySignatures; when accepted, verifiers surface a
+//     legacy_signature_format warning.
 //
 // Verification is fail-closed on expiration and on domain mismatch.
 package skill
@@ -39,6 +41,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -72,10 +75,18 @@ const (
 	schemapinVersionV14 = SchemapinVersion
 )
 
-// Caps enforced by CanonicalizeSkill.
+// Caps enforced by CanonicalizeSkill and CanonicalizeSkillV1.
 const (
 	MaxSkillFiles      = 10000
 	MaxSkillTotalBytes = 256 * 1024 * 1024
+	// MaxSignatureFileBytes bounds the read of .schemapin.sig.
+	MaxSignatureFileBytes = 8 * 1024 * 1024
+)
+
+// Variables so tests can exercise the caps without creating huge trees.
+var (
+	maxSkillFiles      = MaxSkillFiles
+	maxSkillTotalBytes = int64(MaxSkillTotalBytes)
 )
 
 // ErrSkillCanonicalization wraps every canonicalization failure.
@@ -150,6 +161,11 @@ type VerifyOptions struct {
 	// AllowExpired accepts expired signatures (degraded) instead of failing
 	// with ErrSignatureExpired.
 	AllowExpired bool
+	// AllowLegacySignatures accepts legacy schemapin_version "1.3" signature
+	// documents, which cover only the root hash and are selected by an
+	// unsigned version field. Off by default: a legacy signature fails with
+	// ErrSignatureInvalid unless the caller opts in.
+	AllowLegacySignatures bool
 }
 
 // TamperedFiles holds the result of comparing two file manifests.
@@ -162,6 +178,34 @@ type TamperedFiles struct {
 type manifestEntry struct {
 	path   string
 	digest []byte
+}
+
+// readCapped reads one skill file under the entry-count and total-size caps.
+// The size is checked from the stat result before any content is read, and
+// the read itself is bounded so a file that grows after the stat cannot push
+// the running total past the cap.
+func readCapped(fullPath string, info os.FileInfo, count int, total *int64) ([]byte, error) {
+	if count+1 > maxSkillFiles {
+		return nil, canonErr("skill exceeds %d files", maxSkillFiles)
+	}
+	if info.Size() > maxSkillTotalBytes-*total {
+		return nil, canonErr("skill exceeds %d bytes", maxSkillTotalBytes)
+	}
+	f, err := os.Open(fullPath) // #nosec G304 -- path constructed from the directory walk
+	if err != nil {
+		return nil, canonErr("failed to read file %s: %v", fullPath, err)
+	}
+	defer func() { _ = f.Close() }()
+	remaining := maxSkillTotalBytes - *total
+	data, err := io.ReadAll(io.LimitReader(f, remaining+1))
+	if err != nil {
+		return nil, canonErr("failed to read file %s: %v", fullPath, err)
+	}
+	if int64(len(data)) > remaining {
+		return nil, canonErr("skill exceeds %d bytes", maxSkillTotalBytes)
+	}
+	*total += int64(len(data))
+	return data, nil
 }
 
 func be64(n int) []byte {
@@ -205,16 +249,9 @@ func walkV2(dir, baseDir string, entries *[]manifestEntry, total *int64) error {
 		if !utf8.ValidString(relStr) {
 			return canonErr("path is not valid UTF-8: %q", relStr)
 		}
-		data, err := os.ReadFile(fullPath) // #nosec G304 -- path constructed from the directory walk
+		data, err := readCapped(fullPath, info, len(*entries), total)
 		if err != nil {
-			return canonErr("failed to read file %s: %v", fullPath, err)
-		}
-		*total += int64(len(data))
-		if len(*entries)+1 > MaxSkillFiles {
-			return canonErr("skill exceeds %d files", MaxSkillFiles)
-		}
-		if *total > MaxSkillTotalBytes {
-			return canonErr("skill exceeds %d bytes", MaxSkillTotalBytes)
+			return err
 		}
 		h := sha256.New()
 		h.Write([]byte{'f'})
@@ -278,7 +315,7 @@ func CanonicalizeSkill(skillDir string) ([]byte, map[string]string, error) {
 }
 
 // walkV1 is the legacy (schemapin_version "1.3") walk.
-func walkV1(dir, baseDir string, manifest map[string]string) error {
+func walkV1(dir, baseDir string, manifest map[string]string, total *int64) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return canonErr("failed to read directory %s: %v", dir, err)
@@ -296,7 +333,7 @@ func walkV1(dir, baseDir string, manifest map[string]string) error {
 			continue
 		}
 		if info.IsDir() {
-			if err := walkV1(fullPath, baseDir, manifest); err != nil {
+			if err := walkV1(fullPath, baseDir, manifest, total); err != nil {
 				return err
 			}
 			continue
@@ -304,14 +341,19 @@ func walkV1(dir, baseDir string, manifest map[string]string) error {
 		if entry.Name() == SignatureFilename {
 			continue
 		}
+		if !info.Mode().IsRegular() {
+			// Never open FIFOs, devices or sockets: the legacy walk skips
+			// them the same way it skips symlinks.
+			continue
+		}
 		relPath, err := filepath.Rel(baseDir, fullPath)
 		if err != nil {
 			return canonErr("failed to compute relative path: %v", err)
 		}
 		relStr := filepath.ToSlash(relPath)
-		fileBytes, err := os.ReadFile(fullPath) // #nosec G304 -- path constructed from the directory walk
+		fileBytes, err := readCapped(fullPath, info, len(manifest), total)
 		if err != nil {
-			return canonErr("failed to read file %s: %v", fullPath, err)
+			return err
 		}
 		h := sha256.New()
 		h.Write([]byte(relStr))
@@ -325,7 +367,8 @@ func walkV1(dir, baseDir string, manifest map[string]string) error {
 // canonicalization. Kept only so that pre-1.4 signatures still verify. Per-file
 // digest is SHA-256(path || content), the root hash is SHA-256 of the
 // concatenated hex digests, symlinks are skipped and .schemapin.sig is
-// excluded at any depth. Do not use for new signatures.
+// excluded at any depth. The same entry-count and total-size caps as
+// CanonicalizeSkill apply. Do not use for new signatures.
 func CanonicalizeSkillV1(skillDir string) ([]byte, map[string]string, error) {
 	absDir, err := filepath.Abs(skillDir)
 	if err != nil {
@@ -336,7 +379,8 @@ func CanonicalizeSkillV1(skillDir string) ([]byte, map[string]string, error) {
 		return nil, nil, canonErr("failed to resolve skill directory: %v", err)
 	}
 	manifest := make(map[string]string)
-	if err := walkV1(absDir, absDir, manifest); err != nil {
+	var total int64
+	if err := walkV1(absDir, absDir, manifest, &total); err != nil {
 		return nil, nil, err
 	}
 	if len(manifest) == 0 {
@@ -391,9 +435,17 @@ func ParseSkillName(skillDir string) string {
 // distinguish it from an absent field.
 func LoadSignature(skillDir string) (*SkillSignature, error) {
 	sigPath := filepath.Join(skillDir, SignatureFilename)
-	data, err := os.ReadFile(sigPath) // #nosec G304 -- path constructed from user-provided skill directory
+	f, err := os.Open(sigPath) // #nosec G304 -- path constructed from user-provided skill directory
 	if err != nil {
 		return nil, fmt.Errorf("failed to read signature file: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, MaxSignatureFileBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read signature file: %w", err)
+	}
+	if len(data) > MaxSignatureFileBytes {
+		return nil, fmt.Errorf("signature file exceeds %d bytes", MaxSignatureFileBytes)
 	}
 
 	var raw map[string]json.RawMessage
@@ -603,7 +655,7 @@ func VerifySkillOffline(
 //  5. TOFU pin check (read-only)
 //  6. Recompute the root hash, require skill_hash to match, verify the
 //     signature (over the whole document for 1.4, over the root hash for
-//     legacy 1.3)
+//     legacy 1.3, which is refused unless opts.AllowLegacySignatures)
 //  7. Expiration check (fail-closed unless opts.AllowExpired)
 //  8. Pin on first use, return the result with lineage metadata
 func VerifySkillOfflineWithOptions(
@@ -634,6 +686,14 @@ func VerifySkillOfflineWithOptions(
 	if bad := verification.CheckCanonicalization(sig.Canonicalization); bad != "" {
 		return failure(opts.Domain, verification.ErrCanonicalizationUnsupported,
 			fmt.Sprintf("Unsupported canonicalization algorithm: %s", bad))
+	}
+
+	// Legacy documents are selected by an unsigned version field; refuse them
+	// before touching the directory unless the caller opted in.
+	if isLegacyVersion(sig.SchemapinVersion) && !opts.AllowLegacySignatures {
+		return failure(opts.Domain, verification.ErrSignatureInvalid, fmt.Sprintf(
+			"legacy schemapin_version %q skill signatures are not accepted by default; re-sign the skill or set AllowLegacySignatures",
+			sig.SchemapinVersion))
 	}
 
 	// Step 2: Domain binding
@@ -796,9 +856,10 @@ func VerifySkillWithResolverOptions(
 	}
 
 	return VerifySkillOfflineWithOptions(skillDir, disc, sig, rev, pinStore, VerifyOptions{
-		Domain:       domainName,
-		ToolID:       toolID,
-		AllowExpired: ropts.AllowExpired,
+		Domain:                domainName,
+		ToolID:                toolID,
+		AllowExpired:          ropts.AllowExpired,
+		AllowLegacySignatures: ropts.AllowLegacySignatures,
 	})
 }
 

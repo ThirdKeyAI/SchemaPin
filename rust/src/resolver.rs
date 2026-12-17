@@ -77,10 +77,12 @@ impl AsyncSchemaResolver for WellKnownResolver {
 
     async fn resolve_revocation(
         &self,
-        _domain: &str,
+        domain: &str,
         discovery: &WellKnownResponse,
     ) -> Result<Option<RevocationDocument>, Error> {
         if let Some(ref endpoint) = discovery.revocation_endpoint {
+            // Never fetch an endpoint that is not on the discovery domain.
+            crate::domain::validate_revocation_endpoint(endpoint, domain)?;
             let doc = crate::revocation::fetch_revocation_document(endpoint).await?;
             Ok(Some(doc))
         } else {
@@ -274,6 +276,39 @@ mod tests {
 
     fn make_well_known(pem: &str) -> WellKnownResponse {
         build_well_known_response(pem, Some("Test"), vec![], "1.2")
+    }
+
+    /// An off-domain `revocation_endpoint` is rejected before any request is
+    /// made, so the future resolves on its first poll without a runtime.
+    #[cfg(feature = "fetch")]
+    #[test]
+    fn well_known_resolver_refuses_off_domain_revocation_endpoint() {
+        use std::task::{Context, Poll, Waker};
+
+        for endpoint in [
+            "https://evil.example.net/revocations.json",
+            "http://example.com/revocations.json",
+            "https://169.254.169.254/latest/meta-data",
+            "https://example.com@evil.example.net/r.json",
+        ] {
+            let mut discovery = make_well_known("pem");
+            discovery.revocation_endpoint = Some(endpoint.to_string());
+            let mut fut = AsyncSchemaResolver::resolve_revocation(
+                &WellKnownResolver,
+                "example.com",
+                &discovery,
+            );
+            let mut cx = Context::from_waker(Waker::noop());
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Ready(Err(Error::InvalidDomain(msg))) => {
+                    assert!(msg.contains("revocation_endpoint"), "{}", msg)
+                }
+                other => panic!(
+                    "{:?} must be refused without I/O, got {:?}",
+                    endpoint, other
+                ),
+            }
+        }
     }
 
     fn make_bundle(domain: &str) -> SchemaPinTrustBundle {

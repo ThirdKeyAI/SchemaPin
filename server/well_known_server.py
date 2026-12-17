@@ -33,6 +33,7 @@ import logging
 import os
 import secrets
 import sys
+import tempfile
 import threading
 import time
 from collections import deque
@@ -54,6 +55,15 @@ from schemapin.utils import create_well_known_response  # noqa: E402
 
 SERVER_VERSION = "1.4.0"
 ADMIN_TOKEN_ENV = "SCHEMAPIN_ADMIN_TOKEN"
+
+
+def _log_safe(value: Any) -> str:
+    """Escape a client-controlled value before it is written to a log line.
+
+    Control characters (CR, LF, ESC, ...) and non-ASCII characters become
+    backslash escapes, so a request cannot forge or corrupt log records.
+    """
+    return str(value).encode("unicode_escape").decode("ascii")
 
 
 def _utcnow() -> str:
@@ -174,12 +184,37 @@ class ServerKeyManager:
         """Save developer data to file."""
         try:
             key_file = self.get_developer_key_file(domain)
-            with open(key_file, "w") as f:
-                json.dump(data, f, indent=2, default=str)
+            self._write_atomic(key_file, json.dumps(data, indent=2, default=str))
             return True
         except Exception as e:
-            self.logger.error(f"Error saving developer data for {domain}: {e}")
+            self.logger.error(
+                f"Error saving developer data for {_log_safe(domain)}: {_log_safe(e)}"
+            )
             return False
+
+    @staticmethod
+    def _write_atomic(path: Path, text: str) -> None:
+        """Write ``text`` to ``path`` so readers never see a partial file.
+
+        The data goes to a temporary file in the same directory, is flushed
+        to disk and then renamed over the target; a crash mid-write leaves
+        the previous key file (and its revocation list) intact.
+        """
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_name, path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     def create_developer(
         self, domain: str, public_key_pem: str, developer_name: str, contact: str
@@ -267,20 +302,41 @@ class ServerKeyManager:
 
 
 class RateLimiter:
-    """Fixed-window per-client limiter (in-memory, single process)."""
+    """Sliding-window per-client limiter (in-memory, single process).
+
+    Clients whose hits have all aged out of the window are evicted, so the
+    table cannot grow without bound as new client addresses come and go.
+    """
+
+    WINDOW_SECONDS = 60.0
 
     def __init__(self, requests_per_minute: int):
         self.limit = max(int(requests_per_minute), 0)
         self._hits: Dict[str, Deque[float]] = {}
         self._lock = threading.Lock()
+        self._last_sweep = time.monotonic()
 
-    def allow(self, client: str) -> bool:
+    def _sweep(self, now: float) -> None:
+        """Drop every client with no hit inside the window (lock held)."""
+        stale = [
+            client
+            for client, window in self._hits.items()
+            if not window or now - window[-1] > self.WINDOW_SECONDS
+        ]
+        for client in stale:
+            del self._hits[client]
+        self._last_sweep = now
+
+    def allow(self, client: str, now: Optional[float] = None) -> bool:
         if self.limit == 0:
             return True
-        now = time.monotonic()
+        if now is None:
+            now = time.monotonic()
         with self._lock:
+            if now - self._last_sweep > self.WINDOW_SECONDS:
+                self._sweep(now)
             window = self._hits.setdefault(client, deque())
-            while window and now - window[0] > 60.0:
+            while window and now - window[0] > self.WINDOW_SECONDS:
                 window.popleft()
             if len(window) >= self.limit:
                 return False
@@ -336,7 +392,7 @@ def create_app(config: ServerConfig) -> FastAPI:
         response = await call_next(request)
         duration = time.monotonic() - start_time
         logger.info(
-            f"{client} - {request.method} {request.url.path} - "
+            f"{client} - {request.method} {_log_safe(request.url.path)} - "
             f"{response.status_code} - {duration:.3f}s"
         )
         return response
@@ -362,14 +418,14 @@ def create_app(config: ServerConfig) -> FastAPI:
 
     def serve_well_known(domain: str) -> JSONResponse:
         if domain not in developers():
-            logger.warning(f"Domain not configured: {domain}")
+            logger.warning(f"Domain not configured: {_log_safe(domain)}")
             raise HTTPException(status_code=404, detail="Developer domain not found")
         if not developers()[domain].get("enabled", True):
-            logger.warning(f"Domain disabled: {domain}")
+            logger.warning(f"Domain disabled: {_log_safe(domain)}")
             raise HTTPException(status_code=404, detail="Developer domain not available")
         well_known = key_manager.get_well_known_response(domain)
         if not well_known:
-            logger.warning(f"No valid key found for domain: {domain}")
+            logger.warning(f"No valid key found for domain: {_log_safe(domain)}")
             raise HTTPException(status_code=404, detail="No valid key found for domain")
         return JSONResponse(
             content=well_known,

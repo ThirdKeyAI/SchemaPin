@@ -13,6 +13,7 @@ package pinning
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -224,8 +225,26 @@ func (k *KeyPinning) Close() error {
 	return nil
 }
 
-// PinKey stores a public key for a tool
+// ErrKeyAlreadyPinned is returned by PinKey when a different key is already
+// pinned for the tool at the domain.
+var ErrKeyAlreadyPinned = errors.New("a different key is already pinned")
+
+// PinKey pins a public key for a tool. It is insert-only: pinning the key that
+// is already pinned is a no-op, and pinning a different key fails with
+// ErrKeyAlreadyPinned and leaves the existing pin untouched. Use
+// ReplacePinnedKey to change a pin deliberately.
 func (k *KeyPinning) PinKey(toolID, publicKeyPEM, domain, developerName string) error {
+	return k.storeKey(toolID, publicKeyPEM, domain, developerName, false)
+}
+
+// ReplacePinnedKey pins publicKeyPEM for the tool at the domain, overwriting
+// any key pinned before. Only call it after an explicit decision to accept a
+// key change.
+func (k *KeyPinning) ReplacePinnedKey(toolID, publicKeyPEM, domain, developerName string) error {
+	return k.storeKey(toolID, publicKeyPEM, domain, developerName, true)
+}
+
+func (k *KeyPinning) storeKey(toolID, publicKeyPEM, domain, developerName string, replace bool) error {
 	keyInfo := PinnedKeyInfo{
 		ToolID:        toolID,
 		PublicKeyPEM:  publicKeyPEM,
@@ -241,7 +260,18 @@ func (k *KeyPinning) PinKey(toolID, publicKeyPEM, domain, developerName string) 
 
 	return k.db.Update(func(tx *bbolt.Tx) error {
 		bucket := tx.Bucket(pinnedKeysBucket)
-		return bucket.Put(compositeKey(toolID, domain), data)
+		key := compositeKey(toolID, domain)
+		if existing := bucket.Get(key); existing != nil && !replace {
+			var current PinnedKeyInfo
+			if err := json.Unmarshal(existing, &current); err != nil {
+				return fmt.Errorf("failed to unmarshal key info: %w", err)
+			}
+			if current.PublicKeyPEM == publicKeyPEM {
+				return nil
+			}
+			return fmt.Errorf("%w for %s@%s", ErrKeyAlreadyPinned, toolID, domain)
+		}
+		return bucket.Put(key, data)
 	})
 }
 
@@ -495,11 +525,11 @@ func (k *KeyPinning) ImportPinnedKeys(jsonData string, overwrite bool) (int, err
 			continue
 		}
 
+		store := k.PinKey
 		if overwrite {
-			_ = k.RemovePinnedKeyForDomain(keyInfo.ToolID, keyInfo.Domain)
+			store = k.ReplacePinnedKey
 		}
-
-		if err := k.PinKey(keyInfo.ToolID, keyInfo.PublicKeyPEM, keyInfo.Domain, keyInfo.DeveloperName); err == nil {
+		if err := store(keyInfo.ToolID, keyInfo.PublicKeyPEM, keyInfo.Domain, keyInfo.DeveloperName); err == nil {
 			imported++
 		}
 	}
@@ -520,7 +550,17 @@ func (k *KeyPinning) interactivePinKeyWithOptions(toolID, publicKeyPEM, domain, 
 	if domainPolicy == PinningPolicyNeverTrust {
 		return false, nil
 	} else if domainPolicy == PinningPolicyAlwaysTrust {
-		return k.PinKey(toolID, publicKeyPEM, domain, developerName) == nil, nil
+		// always_trust only skips the first-use prompt: an unpinned tool is
+		// pinned, the pinned key is accepted, and a different key is still a
+		// mismatch (PinKey is insert-only and refuses it).
+		if err := k.PinKey(toolID, publicKeyPEM, domain, developerName); err != nil {
+			if errors.Is(err, ErrKeyAlreadyPinned) {
+				return false, nil
+			}
+			return false, err
+		}
+		_ = k.UpdateLastVerifiedForDomain(toolID, domain)
+		return true, nil
 	}
 
 	// Check if key is already pinned for this tool at this domain
@@ -659,13 +699,11 @@ func (k *KeyPinning) handleKeyChange(toolID, domain, currentKeyPEM, newKeyPEM, d
 
 		switch decision {
 		case interactive.UserDecisionAccept:
-			// Remove old key and pin new one
-			_ = k.RemovePinnedKeyForDomain(toolID, domain)
-			return k.PinKey(toolID, newKeyPEM, domain, developerName) == nil, nil
+			// Explicit decision: replace the pinned key
+			return k.ReplacePinnedKey(toolID, newKeyPEM, domain, developerName) == nil, nil
 		case interactive.UserDecisionAlwaysTrust:
 			_ = k.SetDomainPolicy(domain, PinningPolicyAlwaysTrust)
-			_ = k.RemovePinnedKeyForDomain(toolID, domain)
-			return k.PinKey(toolID, newKeyPEM, domain, developerName) == nil, nil
+			return k.ReplacePinnedKey(toolID, newKeyPEM, domain, developerName) == nil, nil
 		case interactive.UserDecisionNeverTrust:
 			_ = k.SetDomainPolicy(domain, PinningPolicyNeverTrust)
 			return false, nil

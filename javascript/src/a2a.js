@@ -12,18 +12,21 @@
  *
  * ## AllowedDomains convention
  *
- * The allow-list semantics follow AgentPin v0.3 exactly:
+ * The allow-list is a tri-state, mirroring AgentPin v0.4 (§4.11):
  *
- * > An empty `trustedDomains` list means **unrestricted** — all domains
- * > trusted. This is the opposite of the naïve set-theoretic interpretation
- * > but matches v1.3 behaviour where an *omitted* `allowed_domains` field
- * > allowed all domains.
+ * - `null` / `undefined` (field absent on the wire) means **unrestricted**:
+ *   all domains trusted.
+ * - An array means **restricted to the listed entries**, so an empty array
+ *   allows **nothing**.
+ *
+ * Keeping the two apart is what makes {@link a2aIntersect} safe: two
+ * disjoint allow-lists intersect to `[]`, which denies every domain.
  *
  * SchemaPin defines these helpers locally rather than depending on the
  * `agentpin` npm package — keeping SchemaPin self-contained and avoiding a
  * circular trust-stack dependency. Callers who *do* install both packages
- * can pass the result of `agentpin.AllowedDomains.intersect(...)` into
- * `trustedDomains` directly — the wire and in-memory shapes are identical.
+ * can pass the wire form of `agentpin.AllowedDomains.intersect(...)` (absent
+ * or an array) into `trustedDomains` directly.
  */
 
 /**
@@ -43,15 +46,15 @@ export class A2aVerificationContext {
      *   AgentPin's `max_delegation_depth` cap.
      * @param {string} [init.originatingDomain=''] - Originating domain of the
      *   A2A request. Informational.
-     * @param {string[]} [init.trustedDomains=[]] - Caller-trusted domains.
-     *   Empty list = unrestricted (all domains trusted) per AgentPin
-     *   convention.
+     * @param {string[]|null} [init.trustedDomains=null] - Caller-trusted
+     *   domains. `null` / omitted = unrestricted (all domains trusted); an
+     *   array restricts to its entries, so `[]` allows nothing.
      */
-    constructor({ callerAgentId, delegationDepth = 0, originatingDomain = '', trustedDomains = [] }) {
+    constructor({ callerAgentId, delegationDepth = 0, originatingDomain = '', trustedDomains = null }) {
         this.callerAgentId = callerAgentId;
         this.delegationDepth = delegationDepth;
         this.originatingDomain = originatingDomain;
-        this.trustedDomains = [...trustedDomains];
+        this.trustedDomains = trustedDomains == null ? null : [...trustedDomains];
     }
 
     /** Build a context placing no restriction on provider domains. */
@@ -70,23 +73,24 @@ export class A2aVerificationContext {
 // lockstep if the convention ever changes.
 
 /**
- * `true` when `list` is empty / null / undefined (no restriction).
+ * `true` when `list` is `null` / `undefined` (no restriction). An empty
+ * array is NOT unrestricted: it allows nothing.
  *
  * @param {string[]|null|undefined} list
  * @returns {boolean}
  */
 export function a2aIsUnrestricted(list) {
-    return !list || list.length === 0;
+    return list === null || list === undefined;
 }
 
 /**
  * `true` when `domain` is permitted under `list`.
  *
- * An empty `list` allows everything. A non-empty list allows `domain` when
- * it exactly matches an entry OR matches one of the entry's wildcard
- * patterns. Pattern matching follows AgentPin spec §5.5: a leading `*.`
- * matches any subdomain (e.g. `*.client.com` matches `api.client.com` but
- * NOT `client.com` itself).
+ * `null` / `undefined` allows everything. An array allows `domain` when it
+ * exactly matches an entry OR matches one of the entry's wildcard patterns;
+ * an empty array allows nothing. Pattern matching follows AgentPin spec
+ * §5.5: a leading `*.` matches any subdomain (e.g. `*.client.com` matches
+ * `api.client.com` but NOT `client.com` itself).
  *
  * @param {string[]|null|undefined} list
  * @param {string} domain
@@ -96,32 +100,36 @@ export function a2aAllows(list, domain) {
     if (a2aIsUnrestricted(list)) {
         return true;
     }
+    if (!Array.isArray(list)) {
+        return false;
+    }
     return list.some((pattern) => patternMatches(pattern, domain));
 }
 
 /**
- * Intersection of two allow-lists honouring the empty-is-unrestricted
- * convention.
+ * Intersection of two allow-lists.
  *
  * - `unrestricted ∩ X = X`
  * - `X ∩ unrestricted = X`
- * - Otherwise: literal set intersection (string equality; no wildcard
- *   expansion), preserving the order of `lhs`.
+ * - Otherwise: every entry of either side that the other side allows
+ *   (pattern-aware, so `*.a.com ∩ api.a.com = api.a.com`), entries of `lhs`
+ *   first, without duplicates.
  *
- * An intersection that yields an empty list from two non-empty inputs is
- * *re-interpreted as unrestricted* under the same convention — see AgentPin
- * spec §4.11.4. Callers needing to distinguish "intentionally restricted to
- * nothing" from "no restriction" must track that outside the value.
+ * Two restricted lists with no overlap intersect to `[]`, which allows
+ * nothing. It is never re-interpreted as unrestricted (`null`).
  *
  * @param {string[]|null|undefined} lhs
  * @param {string[]|null|undefined} rhs
- * @returns {string[]}
+ * @returns {string[]|null} `null` only when both inputs are unrestricted.
  */
 export function a2aIntersect(lhs, rhs) {
-    if (a2aIsUnrestricted(lhs)) return rhs ? [...rhs] : [];
+    if (a2aIsUnrestricted(lhs)) return a2aIsUnrestricted(rhs) ? null : [...rhs];
     if (a2aIsUnrestricted(rhs)) return [...lhs];
-    const rhsSet = new Set(rhs);
-    return lhs.filter((d) => rhsSet.has(d));
+    const narrowed = [
+        ...lhs.filter((d) => a2aAllows(rhs, d)),
+        ...rhs.filter((d) => a2aAllows(lhs, d))
+    ];
+    return [...new Set(narrowed)];
 }
 
 /**
@@ -132,6 +140,7 @@ export function a2aIntersect(lhs, rhs) {
  * equality check.
  */
 function patternMatches(pattern, domain) {
+    if (typeof pattern !== 'string' || typeof domain !== 'string') return false;
     if (pattern.startsWith('*.')) {
         const suffix = pattern.slice(2);
         if (domain.length <= suffix.length) return false;

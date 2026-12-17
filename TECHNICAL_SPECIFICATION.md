@@ -85,7 +85,9 @@ Skill signing (Section 16 and `docs/skill-signing.md`) hashes a directory tree r
 
 The signature document is then built with every field present and `signature` set to `""`, canonicalized with `schemapin-v1` (Section 4), and signed as ECDSA P-256 with SHA-256 over the canonical bytes. Verifiers **MUST** recompute the root hash, require `skill_hash` to equal it, rebuild the signing input from the parsed known fields (unknown fields are ignored and therefore unprotected) and verify the signature over those bytes. `tests/cross-language/skill/` holds the reference fixture.
 
-Documents with `schemapin_version` below `"1.4"` use the legacy algorithm (`SHA-256(path ‖ content)` per file, root hash over the concatenated hex digests, symlinks skipped, signature over the 32-byte root hash only). Verifiers **MAY** accept them for compatibility but **MUST** surface that none of their metadata fields is signed (the reference SDKs emit a `legacy_signature_format` warning), and **MUST NOT** anchor lineage (Section 18) on them. New signatures **MUST NOT** use the legacy format.
+The entry-count and total-size caps **MUST** be enforced before a file's content is read into memory: check the entry count, compare the file's reported size against the remaining budget, and bound the read itself so that a file which grows after the size check still cannot exceed the cap. The read of `.schemapin.sig` **MUST** be bounded as well (the reference SDKs use 8 MiB).
+
+Documents with `schemapin_version` below `"1.4"` use the legacy algorithm (`SHA-256(path ‖ content)` per file, root hash over the concatenated hex digests, symlinks skipped, signature over the 32-byte root hash only). Because `schemapin_version` is itself not covered by a legacy signature, the format a document is verified under is chosen by an unsigned field. Verifiers therefore **MUST NOT** accept legacy documents by default: a legacy document fails with `SIGNATURE_INVALID` unless the caller explicitly opts in (`allow_legacy_signatures` / `allowLegacySignatures` / `AllowLegacySignatures` in the reference SDKs, `--allow-legacy-signatures` in the Python CLI). When the caller opts in, verifiers **MUST** apply the same entry-count and total-size caps as above, **MUST** surface that none of the metadata fields is signed (the reference SDKs emit a `legacy_signature_format` warning), and **MUST NOT** anchor lineage (Section 18) on them. New signatures **MUST NOT** use the legacy format.
 
 ### **5. Signature and Key Formats**
 
@@ -118,6 +120,15 @@ The contents of this file should be a JSON object specifying the public key:
 ```
 
 The `contact` and `revocation_endpoint` fields are OPTIONAL. The `revocation_endpoint` field, when present, specifies a URL where a standalone revocation document (see Section 8.5) can be fetched.
+
+The `revocation_endpoint` comes from a document the verifier has only just fetched, so it **MUST** be constrained before it is used. Verifiers **MUST** refuse to fetch an endpoint unless all of the following hold, where `domain` is the domain the discovery document was resolved for:
+
+1. it starts with exactly `https://`;
+2. it contains no ASCII control characters, spaces or backslashes;
+3. its authority (the text after the scheme up to the first `/`, `?` or `#`) is `host` or `host:port` with a 1–5 digit port — no userinfo, no IP literal;
+4. `host` passes the domain validation of Section 9 and, compared case-insensitively, equals `domain` or ends with `"." + domain`.
+
+An endpoint that fails these checks is a verification failure (`DISCOVERY_INVALID` where the verifier fetches the endpoint itself; a resolver reports it as a revocation fetch error, which is fail-closed per Section 9). It is never fetched and never treated as "no revocation endpoint".
 
 ### **7. The SchemaPin Workflow**
 
@@ -180,9 +191,11 @@ The `.well-known/schemapin.json` file MAY include an optional `revoked_keys` arr
 #### **8.2. Key Fingerprint Calculation**
 
 Key fingerprints MUST be calculated as follows:
-1. Export the public key in DER format using SubjectPublicKeyInfo encoding
+1. Export the public key in DER format using SubjectPublicKeyInfo encoding **with the EC point in uncompressed form** (`0x04 ‖ X ‖ Y`), regardless of how the key was encoded when it was received
 2. Calculate the SHA-256 hash of the DER-encoded bytes
 3. Format as `sha256:` followed by the lowercase hexadecimal representation
+
+The fingerprint identifies the key, not its encoding. An implementation that accepts a compressed-point SubjectPublicKeyInfo **MUST** re-encode it before hashing so that both encodings of one key share a fingerprint (otherwise a revoked or pinned key could be presented again under a second fingerprint). An implementation **MAY** instead reject compressed-point keys when parsing; it **MUST NOT** report a fingerprint computed over the compressed encoding. The Python, JavaScript and Rust SDKs normalize; the Go SDK rejects compressed-point keys. `tests/cross-language/signatures/compressed-key.json` is the reference vector.
 
 #### **8.3. Revocation Checking**
 
@@ -326,7 +339,7 @@ Implementations SHOULD provide a `SchemaResolver` interface with two methods:
 Four resolver implementations are defined:
 
 1. **WellKnownResolver** — Fetches documents from the standard `.well-known` HTTPS endpoint. Requires HTTP capabilities (feature-gated in Rust as `fetch`).
-2. **LocalFileResolver** — Reads `{domain}.json` and `{domain}.revocations.json` from a local filesystem directory.
+2. **LocalFileResolver** — Reads `{domain}.json` and `{domain}.revocations.json` from a local filesystem directory. Only a revocation file that does not exist means "no revocation document"; one that exists but cannot be read or parsed **MUST** be reported as a revocation fetch error (fail-closed).
 3. **TrustBundleResolver** — Resolves documents from an in-memory trust bundle (see Section 13).
 4. **ChainResolver** — Tries a sequence of resolvers in order until one succeeds (first-wins fallthrough).
 
@@ -409,18 +422,20 @@ Fields:
 
 Whitespace around `;` and `=` SHOULD be tolerated by parsers. Field order is not significant. Unknown fields MUST be ignored for forward compatibility.
 
-If multiple TXT records exist at the same name, parsers MUST select the first record containing `v=schemapin1`. Multiple TXT chunks within a single record MUST be concatenated in emit order per RFC 1464.
+If multiple TXT records exist at the same name, implementations MUST offer each record to the record parser and select the first one it accepts; they MUST NOT pre-filter on a literal substring such as `v=schemapin1`, because the parser also accepts `v = schemapin1` and `V=schemapin1`. If no record is accepted and one of them mentions `schemapin`, the lookup fails as malformed rather than reporting an absent record. Multiple TXT chunks within a single record MUST be concatenated in emit order per RFC 1464.
 
 #### **17.2. Verifier Semantics**
 
 | State | Effect |
 |-------|--------|
-| **Absent** | No effect — DNS TXT cross-verification is optional |
+| **Absent** | The cross-check does not run. This is not a pass: see below. |
 | **Present and matching** | Verification succeeds; absence of mismatch is the trust signal |
 | **Present and mismatching** | Hard failure with `DOMAIN_MISMATCH` error code |
 | **Present and malformed** | Hard failure with `DISCOVERY_INVALID` error code |
 
 The mismatch case is fail-closed because a publishing party that *intentionally* publishes a TXT record has signaled that DNS is part of their trust chain — a divergence between DNS and `.well-known` indicates compromise of one channel.
+
+An absent record and a suppressed DNS answer are indistinguishable to the verifier, so "absent" is fail-open: it means the check **did not run**. The reference SDKs never perform the lookup implicitly — no resolver or `verify_*` entry point calls the fetch function; the caller fetches the record and passes it in. A verifier that requires DNS anchoring for a domain MUST treat an absent record (`None` / `null` / `nil` from the fetch function) as a verification failure.
 
 #### **17.3. Backward Compatibility**
 
@@ -558,7 +573,7 @@ This check MUST execute before any cryptographic work (signature verification, p
 
 #### **20.1. Purpose**
 
-When tool schemas cross an A2A (Agent-to-Agent) trust boundary, verifiers need to scope verification to the intersection of *caller-trusted* domains and the *tool provider's* domain. SchemaPin v1.4 introduces `A2aVerificationContext` and `verify_schema_for_a2a` for this purpose. The semantics interoperate with AgentPin v0.3's `AllowedDomains` typed wrapper (AgentPin technical specification §4.11) so a SchemaPin verifier can directly consume the allow-list a caller's AgentPin credential carries.
+When tool schemas cross an A2A (Agent-to-Agent) trust boundary, verifiers need to scope verification to the intersection of *caller-trusted* domains and the *tool provider's* domain. SchemaPin v1.4 introduces `A2aVerificationContext` and `verify_schema_for_a2a` for this purpose. The semantics interoperate with AgentPin v0.4's `AllowedDomains` typed wrapper (AgentPin technical specification §4.11) so a SchemaPin verifier can directly consume the allow-list a caller's AgentPin credential carries.
 
 #### **20.2. `A2aVerificationContext`**
 
@@ -567,7 +582,7 @@ A2aVerificationContext {
   caller_agent_id:    String      // URN-style, matching AgentPin; informational
   delegation_depth:   u8          // 0 = direct caller
   originating_domain: String      // informational
-  trusted_domains:    [String]    // see §20.3 convention
+  trusted_domains:    [String]?   // optional; see §20.3 convention
 }
 ```
 
@@ -575,33 +590,40 @@ A2aVerificationContext {
 
 #### **20.3. AllowedDomains Convention**
 
-The `trusted_domains` list uses the same convention as AgentPin v0.3:
+`trusted_domains` is a tri-state, using the same convention as AgentPin v0.4:
 
-> **An empty `trusted_domains` list means *unrestricted*** — all provider domains are trusted. This is the opposite of the naïve set-theoretic interpretation but it matches the existing behaviour where an *omitted* allow-list permitted all domains.
+- **Absent** (`trusted_domains` omitted or `null`) means *unrestricted* — all provider domains are trusted.
+- **Present** (any array, including `[]`) means *restricted to the listed entries*. `[]` therefore allows **nothing**.
 
-A non-empty list restricts the verifier to provider domains that match an entry. Pattern matching follows the AgentPin §5.5 wildcard rule: a leading `*.` matches any subdomain (e.g. `*.client.com` matches `api.client.com` but NOT `client.com` itself).
+Implementations MUST keep the two states distinct in memory (for example `None` / `null` / `nil` versus an empty list) and MUST NOT treat an empty list as unrestricted.
+
+> **Change from v1.4 alpha.3.** Earlier alphas treated an empty list as unrestricted, so two disjoint allow-lists intersected to "unrestricted" — a fail-open. Only an explicit `[]` changes meaning; contexts that omit the field or list at least one entry behave as before.
+
+A present list restricts the verifier to provider domains that match an entry. Pattern matching follows the AgentPin §5.5 wildcard rule: a leading `*.` matches any subdomain (e.g. `*.client.com` matches `api.client.com` but NOT `client.com` itself).
 
 #### **20.4. Verification Algorithm**
 
 Given a context `C` and a normal verification request for provider domain `D`:
 
 1. **Delegation-depth cap.** If `C.delegation_depth > 3`, fail with `A2A_SCOPE_VIOLATION`. The cap of 3 mirrors AgentPin's `max_delegation_depth` (AgentPin spec §4.3) and is exposed as the constant `A2A_MAX_DELEGATION_DEPTH`. Both specs MUST move this cap in lockstep.
-2. **Standard verification.** Run the 7-step verification flow from §7 (including the §19 canonicalization check when applicable). If it fails, return that result unchanged — A2A scope is NOT a remedy for a failed cryptographic verification.
-3. **Scope check.** When `C.trusted_domains` is non-empty, test whether `D` is allowed by the list under §20.3 semantics. If not, fail with `A2A_SCOPE_VIOLATION`. When `C.trusted_domains` is empty (unrestricted), this step is a no-op.
+2. **Scope check.** When `C.trusted_domains` is present, test whether `D` is allowed by the list under §20.3 semantics. If not — always the case for `[]` — fail with `A2A_SCOPE_VIOLATION`. When `C.trusted_domains` is absent (unrestricted), this step is a no-op.
+3. **Standard verification.** Run the 7-step verification flow from §7 (including the §19 canonicalization check when applicable) and return its result unchanged — being in scope is NOT a remedy for a failed cryptographic verification.
 
-The scope check MUST use the `allows(trusted_domains, D)` primitive directly, NOT `allows(intersect(trusted_domains, [D]))`. The intersection helper documented in §20.5 has an edge case where two non-empty disjoint allow-lists intersect to `[]`, which the convention treats as "unrestricted" — using `intersect` here would silently bypass the scope check.
+Both scope checks **MUST** run before step 3 so that a key is never pinned (TOFU) for a provider the caller's scope does not allow.
+
+The scope check uses the `allows(trusted_domains, D)` primitive. A `trusted_domains` value produced by `intersect` (§20.5) is safe to pass: two disjoint allow-lists intersect to `[]`, which allows nothing, so the scope check rejects every provider.
 
 #### **20.5. AllowedDomains Helpers**
 
-Each SDK MUST expose helpers matching the AgentPin v0.3 `AllowedDomains` API exactly:
+Each SDK MUST expose helpers matching the AgentPin v0.4 `AllowedDomains` semantics:
 
 | Operation | Behaviour |
 |---|---|
-| `is_unrestricted(list)` | `true` when `list` is empty. |
-| `allows(list, domain)` | `true` when `list` is empty OR `domain` matches any entry (with `*.` wildcard expansion). |
-| `intersect(lhs, rhs)` | `lhs ∩ rhs`, with two `unrestricted` short-circuits: `unrestricted ∩ X = X`, `X ∩ unrestricted = X`. Two non-empty disjoint inputs intersect to `[]` which, under the convention, then *also* means "unrestricted" — documented edge case from AgentPin spec §4.11.4. |
+| `is_unrestricted(list)` | `true` when `list` is absent. `false` for every present list, including `[]`. |
+| `allows(list, domain)` | `true` when `list` is absent OR `domain` matches any entry (with `*.` wildcard expansion). Always `false` for `[]`. |
+| `intersect(lhs, rhs)` | `unrestricted ∩ X = X`; `X ∩ unrestricted = X`; otherwise a present list holding every entry of either side that the other side allows (pattern-aware: `*.a.com ∩ api.a.com = api.a.com`), `lhs` entries first, without duplicates. Two disjoint lists intersect to `[]`, which allows nothing and MUST NOT be re-interpreted as unrestricted (AgentPin spec §4.11.4). |
 
-Implementations SHOULD copy these helpers from this section rather than taking a hard dependency on the AgentPin SDK, to keep SchemaPin self-contained for tool-integrity-only deployments. When both SDKs are linked, the AgentPin helpers can be substituted directly — the wire and in-memory shapes are identical.
+Implementations SHOULD copy these helpers from this section rather than taking a hard dependency on the AgentPin SDK, to keep SchemaPin self-contained for tool-integrity-only deployments. When both SDKs are linked, the AgentPin helpers can be substituted — the wire shapes are identical (absent field or an array).
 
 #### **20.6. Backward Compatibility**
 
@@ -649,11 +671,11 @@ The signature covers the `schemapin-v1` canonicalization (Section 4) of the bund
 - `verify_trust_bundle(bundle, authority_pin_store, allow_first_use=false)`:
   1. Require `bundle_authority` and `signature` — else `BUNDLE_UNSIGNED`.
   2. Reject bundles with duplicate domain entries — `DISCOVERY_INVALID`.
-  3. Reject when `expires_at` is present and in the past or not strict RFC 3339 — `BUNDLE_EXPIRED`.
+  3. Reject when `expires_at` is present and in the past or not strict RFC 3339 — `BUNDLE_EXPIRED`. When the caller sets a maximum age (optional; `max_age_secs` / `max_age_seconds` / `maxAgeSeconds` / `MaxAge` in the reference SDKs), also reject — `BUNDLE_EXPIRED` — when `signed_at` is absent or not strict RFC 3339, is older than the maximum age, or lies more than 300 seconds in the future. `expires_at` is chosen by the authority; the maximum age lets the verifier bound how stale a replayed bundle may be.
   4. Look the authority's key fingerprint up by `kid`: a different seeded key is `KEY_PIN_MISMATCH`; an unknown `kid` is `BUNDLE_AUTHORITY_UNTRUSTED` unless `allow_first_use` is set.
   5. Verify the signature over the canonical bytes — failure is `SIGNATURE_INVALID`.
   6. Pin the authority on first use only after step 5, and return a structured result carrying `kid`, `fingerprint` and `first_use` so hosts can gate on it.
-- `merge_trust_bundles(bundles, authority_precedence?)` — deduplicate `documents` and `revocations` by domain. The winner is chosen first by authority precedence (an ordered list of `kid`s; unlisted or absent authorities rank last) and then by the newer **parsed** RFC 3339 timestamp (`signed_at`, else `created_at`); unparseable timestamps rank oldest. Only verified bundles MUST be merged. Returns an UNSIGNED bundle to be re-signed before redistribution.
+- `merge_trust_bundles(bundles, authority_precedence?)` — deduplicate `documents` and `revocations` by domain. Bundles are ranked first by authority precedence (an ordered list of `kid`s; unlisted or absent authorities rank last) and then by the newer **parsed** RFC 3339 timestamp (`signed_at`, else `created_at`); unparseable timestamps rank oldest; equal ranks keep input order. For `documents` the highest-ranked entry for a domain wins. For `revocations` the result is the **union**: the highest-ranked revocation document for a domain supplies the metadata and its `revoked_keys` entries come first, followed, in rank order, by every entry from the other documents whose `fingerprint` is not already listed. A merge therefore never removes a revocation, whichever bundle is newer. Only verified bundles MUST be merged. Returns an UNSIGNED bundle to be re-signed before redistribution.
 - `schemapin/trustBundle` JSON-RPC envelope helpers — `build_trust_bundle_request` / `build_trust_bundle_response` / `parse_trust_bundle_response`. The libraries define the message envelope; transport and the receiving pin-store update are the host application's responsibility.
 
 #### **21.5. Backward Compatibility**

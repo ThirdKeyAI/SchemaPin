@@ -400,6 +400,10 @@ pub struct ResolverOptions {
     /// Accept expired skill signatures (degraded) instead of failing with
     /// `SIGNATURE_EXPIRED`. Ignored for schema signatures.
     pub allow_expired: bool,
+    /// Accept legacy `schemapin_version: "1.3"` skill signatures (see
+    /// [`crate::skill::VerifyOptions::allow_legacy_signatures`]). Ignored for
+    /// schema signatures.
+    pub allow_legacy_signatures: bool,
 }
 
 /// Verify a schema using a sync [`SchemaResolver`].
@@ -501,6 +505,11 @@ pub async fn verify_schema(
 
     // Fetch revocation document
     let revocation = if let Some(ref endpoint) = discovery.revocation_endpoint {
+        // The endpoint comes from the discovery document: only fetch it when
+        // it is on the discovery domain (or a subdomain).
+        if let Err(e) = crate::domain::validate_revocation_endpoint(endpoint, domain) {
+            return VerificationResult::failure(ErrorCode::DiscoveryInvalid, &e.to_string());
+        }
         match crate::revocation::fetch_revocation_document(endpoint).await {
             Ok(doc) => Some(doc),
             Err(_) => {
@@ -540,19 +549,17 @@ pub const A2A_MAX_DELEGATION_DEPTH: u8 = 3;
 ///
 /// 1. Reject when `context.delegation_depth > A2A_MAX_DELEGATION_DEPTH`.
 ///    Surfaces as `A2A_SCOPE_VIOLATION`.
-/// 2. Run the standard 7-step verification. If it fails, return that result
-///    unchanged.
-/// 3. Compute the effective scope as
-///    `intersect(context.trusted_domains, [domain])` using the AgentPin
-///    empty-list-equals-unrestricted convention (see [`crate::types::a2a`]).
-/// 4. Reject when the resulting scope does not allow `domain`. Surfaces as
-///    `A2A_SCOPE_VIOLATION`.
+/// 2. Reject when `context.trusted_domains` does not allow `domain`. `None`
+///    is unrestricted; `Some(list)` allows only matching entries, so an
+///    empty list rejects every provider (see [`crate::types::a2a`]).
+///    Surfaces as `A2A_SCOPE_VIOLATION`.
+/// 3. Run the standard 7-step verification and return its result unchanged.
 ///
-/// On success the returned [`VerificationResult`] is the result from step 2
-/// unchanged — A2A context does not modify the cryptographic outcome, only
-/// the policy outcome. Callers wanting to record the A2A context in audit
-/// logs should pair this result with the [`A2aVerificationContext`] they
-/// passed in.
+/// Both scope checks run before verification, so a provider outside the
+/// caller's scope is never pinned. A2A context does not modify the
+/// cryptographic outcome, only the policy outcome. Callers wanting to record
+/// the A2A context in audit logs should pair this result with the
+/// [`A2aVerificationContext`] they passed in.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_schema_for_a2a(
     schema: &Value,
@@ -576,27 +583,10 @@ pub fn verify_schema_for_a2a(
         );
     }
 
-    // Run the standard offline verification first.
-    let result = verify_schema_offline_with_canonicalization(
-        schema,
-        signature_b64,
-        domain,
-        tool_id,
-        discovery,
-        revocation,
-        pin_store,
-        canonicalization,
-    );
-    if !result.valid {
-        return result;
-    }
-
     // Scope check: does the caller's trusted_domains list permit this
-    // provider? Uses [`crate::types::a2a::allows`] directly so the empty
-    // list `unrestricted` convention is honoured without the
-    // disjoint-intersection edge case that `intersect` exposes (see
-    // [`crate::types::a2a::intersect`] docs).
-    if !crate::types::a2a::allows(&context.trusted_domains, domain) {
+    // provider? `None` is unrestricted; `Some(vec![])` (for example the
+    // intersection of two disjoint allow-lists) allows nothing.
+    if !crate::types::a2a::allows(context.trusted_domains.as_deref(), domain) {
         return VerificationResult::failure(
             ErrorCode::A2aScopeViolation,
             &format!(
@@ -606,7 +596,18 @@ pub fn verify_schema_for_a2a(
         );
     }
 
-    result
+    // Standard offline verification. It runs only after both scope checks so
+    // that an out-of-scope provider is never pinned.
+    verify_schema_offline_with_canonicalization(
+        schema,
+        signature_b64,
+        domain,
+        tool_id,
+        discovery,
+        revocation,
+        pin_store,
+        canonicalization,
+    )
 }
 
 #[cfg(test)]
@@ -952,13 +953,41 @@ mod tests {
     // v1.4 alpha.3: A2A verification context
     // ─────────────────────────────────────────────────────────────────────
 
+    /// An empty `trusted` slice builds an unrestricted context (`None`).
     fn a2a_ctx(trusted: &[&str], depth: u8) -> crate::types::a2a::A2aVerificationContext {
         crate::types::a2a::A2aVerificationContext {
             caller_agent_id: "urn:agentpin:caller.com:test".to_string(),
             delegation_depth: depth,
             originating_domain: "caller.com".to_string(),
-            trusted_domains: trusted.iter().map(|s| s.to_string()).collect(),
+            trusted_domains: if trusted.is_empty() {
+                None
+            } else {
+                Some(trusted.iter().map(|s| s.to_string()).collect())
+            },
         }
+    }
+
+    #[test]
+    fn test_a2a_disjoint_intersection_rejects_every_provider() {
+        let mut f = setup();
+        let caller = vec!["a.com".to_string()];
+        let provider = vec!["example.com".to_string()];
+        let mut ctx = a2a_ctx(&[], 0);
+        ctx.trusted_domains = crate::types::a2a::intersect(Some(&caller), Some(&provider));
+        assert_eq!(ctx.trusted_domains, Some(Vec::new()));
+        let result = verify_schema_for_a2a(
+            &f.schema,
+            &f.signature,
+            "example.com",
+            "calculate_sum",
+            &f.discovery,
+            None,
+            &mut f.pin_store,
+            &ctx,
+            None,
+        );
+        assert!(!result.valid);
+        assert_eq!(result.error_code, Some(ErrorCode::A2aScopeViolation));
     }
 
     #[test]
@@ -1011,6 +1040,11 @@ mod tests {
         );
         assert!(!result.valid);
         assert_eq!(result.error_code, Some(ErrorCode::A2aScopeViolation));
+        // The scope check runs before pinning: nothing was recorded.
+        assert!(f
+            .pin_store
+            .get_tool("calculate_sum", "example.com")
+            .is_none());
     }
 
     #[test]
@@ -1085,10 +1119,7 @@ mod tests {
             &a2a_ctx(&["*.example.com"], 0),
             None,
         );
-        // intersect(["*.example.com"], ["api.example.com"]) uses literal
-        // string equality and returns []; under the spec convention this is
-        // "unrestricted" — provider passes. Documented edge case from the
-        // intersection helper.
+        // `allows` applies the `*.` wildcard rule directly.
         assert!(result.valid, "got: {:?}", result);
     }
 }

@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/ThirdKeyAi/schemapin/go/pkg/bundle"
 	"github.com/ThirdKeyAi/schemapin/go/pkg/discovery"
+	"github.com/ThirdKeyAi/schemapin/go/pkg/domain"
 	"github.com/ThirdKeyAi/schemapin/go/pkg/revocation"
 )
 
@@ -256,5 +258,29 @@ func TestLocalFileResolverRejectsTraversal(t *testing.T) {
 	}
 	if _, err := r.ResolveDiscovery("Example.COM"); err != nil {
 		t.Fatalf("valid domain must resolve: %v", err)
+	}
+}
+
+func TestWellKnownResolverRejectsOffDomainRevocationEndpoint(t *testing.T) {
+	r := NewWellKnownResolver()
+	for _, endpoint := range []string{
+		"https://evil.example.net/revocations.json",
+		"https://example.com.evil.example.net/r.json",
+		"http://example.com/r.json",
+		"https://example.com@evil.example.net/r.json",
+		"https://127.0.0.1/r.json",
+	} {
+		doc, err := r.ResolveRevocation("example.com", &discovery.WellKnownResponse{RevocationEndpoint: endpoint})
+		if doc != nil || err == nil {
+			t.Fatalf("%s: must be rejected", endpoint)
+		}
+		// A domain-validation error proves the endpoint was refused before
+		// any request was attempted.
+		if !errors.Is(err, domain.ErrInvalidDomain) {
+			t.Fatalf("%s: expected a domain validation error, got %v", endpoint, err)
+		}
+	}
+	if doc, err := r.ResolveRevocation("example.com", &discovery.WellKnownResponse{}); doc != nil || err != nil {
+		t.Fatalf("no endpoint must resolve to nothing: %v %v", doc, err)
 	}
 }

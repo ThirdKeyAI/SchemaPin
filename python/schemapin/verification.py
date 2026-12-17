@@ -202,7 +202,8 @@ class VerificationResult:
 
 
 _RFC3339_RE = re.compile(
-    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$"
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})",
+    re.ASCII,
 )
 
 
@@ -212,7 +213,7 @@ def _parse_rfc3339(value: str) -> Optional[datetime]:
     Accepts ``...Z`` and ``...+HH:MM`` forms only. Date-only strings, local
     times without an offset and other ISO 8601 variants return ``None``.
     """
-    if not isinstance(value, str) or not _RFC3339_RE.match(value):
+    if not isinstance(value, str) or not _RFC3339_RE.fullmatch(value):
         return None
     try:
         normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
@@ -346,8 +347,14 @@ def verify_schema_offline(
         )
 
     # Step 2: Validate discovery document
-    public_key_pem = discovery.get("public_key_pem")
-    if not public_key_pem or "-----BEGIN PUBLIC KEY-----" not in public_key_pem:
+    public_key_pem = (
+        discovery.get("public_key_pem") if isinstance(discovery, dict) else None
+    )
+    if (
+        not isinstance(public_key_pem, str)
+        or not public_key_pem
+        or "-----BEGIN PUBLIC KEY-----" not in public_key_pem
+    ):
         return VerificationResult(
             valid=False,
             domain=domain,
@@ -560,13 +567,16 @@ def verify_schema_for_a2a(
 
     1. Reject when ``context.delegation_depth > A2A_MAX_DELEGATION_DEPTH``.
        Surfaces as ``A2A_SCOPE_VIOLATION``.
-    2. Run the standard 7-step verification. If it fails, return that
-       result unchanged.
-    3. Reject when ``context.trusted_domains`` is non-empty and ``domain``
+    2. Reject when ``context.trusted_domains`` is a list (``None`` is
+       unrestricted; ``[]`` allows nothing) and ``domain``
        is not allowed by it. Surfaces as ``A2A_SCOPE_VIOLATION``.
+    3. Run the standard 7-step verification and return its result.
+
+    Both scope checks run before verification, so a key is never pinned for
+    a provider the caller's delegation does not cover.
 
     On success the returned :class:`VerificationResult` is the result from
-    step 2 unchanged — A2A context does not modify the cryptographic
+    step 3 unchanged — A2A context does not modify the cryptographic
     outcome, only the policy outcome.
     """
     # Local import to avoid a circular dependency: schemapin.a2a doesn't
@@ -585,7 +595,18 @@ def verify_schema_for_a2a(
             ),
         )
 
-    result = verify_schema_offline(
+    if not a2a_allows(context.trusted_domains, domain):
+        return VerificationResult(
+            valid=False,
+            domain=domain,
+            error_code=ErrorCode.A2A_SCOPE_VIOLATION,
+            error_message=(
+                f"Provider domain {domain!r} not in caller's A2A "
+                f"trusted_domains scope"
+            ),
+        )
+
+    return verify_schema_offline(
         schema,
         signature_b64,
         domain,
@@ -595,18 +616,3 @@ def verify_schema_for_a2a(
         pin_store,
         canonicalization,
     )
-    if not result.valid:
-        return result
-
-    if not a2a_allows(context.trusted_domains, domain):
-        return VerificationResult(
-            valid=False,
-            domain=domain,
-            error_code=ErrorCode.A2A_SCOPE_VIOLATION,
-            error_message=(
-                f"Provider domain '{domain}' not in caller's A2A "
-                f"trusted_domains scope"
-            ),
-        )
-
-    return result

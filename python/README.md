@@ -89,6 +89,10 @@ schemapin-keygen --type rsa --key-size 4096 --output-dir ./keys
 schemapin-keygen --type ecdsa --format der --prefix mykeys
 ```
 
+The private key file is created with mode `0600` and is never written through
+a symlink. `schemapin-keygen` refuses to overwrite an existing private key
+file; pass `--force` to replace it.
+
 ### Schema Signing (`schemapin-sign`)
 
 Sign JSON schema files with private keys:

@@ -19,7 +19,8 @@
 //!   `previous_hash`, `canonicalization`, `domain`, `skill_name`, `signer_kid`,
 //!   `signed_at` and `file_manifest` are therefore all integrity-protected.
 //!
-//! `schemapin_version: "1.3"` (legacy, verify-only):
+//! `schemapin_version: "1.3"` (legacy, verify-only, rejected unless the caller
+//! sets [`VerifyOptions::allow_legacy_signatures`]):
 //!
 //! - Entries hashed as `SHA-256(path || content)`, root hash SHA-256 of the
 //!   concatenated hex digests, symlinks silently skipped, and the signature
@@ -52,12 +53,16 @@ use crate::verification::{KeyPinningStatus, ResolverOptions, VerificationResult}
 
 /// `schemapin_version` written on every new signature (signed-document format).
 pub const SCHEMAPIN_VERSION: &str = "1.4";
-/// Legacy root-hash-only format; accepted on verification, never written.
+/// Legacy root-hash-only format; never written, and accepted on verification
+/// only with [`VerifyOptions::allow_legacy_signatures`].
 pub const SCHEMAPIN_VERSION_LEGACY: &str = "1.3";
 
 /// Caps enforced by [`canonicalize_skill`].
 pub const MAX_SKILL_FILES: usize = 10_000;
 pub const MAX_SKILL_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Largest `.schemapin.sig` document [`load_signature`] will read.
+pub const MAX_SIGNATURE_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 const SIGNATURE_FILENAME: &str = ".schemapin.sig";
 
@@ -109,6 +114,42 @@ fn canon_err(msg: String) -> Error {
 
 fn be64(n: usize) -> [u8; 8] {
     (n as u64).to_be_bytes()
+}
+
+/// Read one skill file under the entry-count and total-size caps.
+///
+/// The caps are enforced *before* the content is read: the entry count is
+/// checked first, then the file's reported size against the remaining budget,
+/// and the read itself is bounded so a file that grows after the size check
+/// still cannot push the total past [`MAX_SKILL_TOTAL_BYTES`].
+fn read_capped(
+    path: &Path,
+    meta: &fs::Metadata,
+    count: usize,
+    total: &mut u64,
+) -> Result<Vec<u8>, Error> {
+    use std::io::Read;
+
+    let too_big = || canon_err(format!("skill exceeds {} bytes", MAX_SKILL_TOTAL_BYTES));
+    if count + 1 > MAX_SKILL_FILES {
+        return Err(canon_err(format!(
+            "skill exceeds {} files",
+            MAX_SKILL_FILES
+        )));
+    }
+    let remaining = MAX_SKILL_TOTAL_BYTES.saturating_sub(*total);
+    if meta.len() > remaining {
+        return Err(too_big());
+    }
+    let mut file_bytes = Vec::new();
+    fs::File::open(path)?
+        .take(remaining + 1)
+        .read_to_end(&mut file_bytes)?;
+    if file_bytes.len() as u64 > remaining {
+        return Err(too_big());
+    }
+    *total += file_bytes.len() as u64;
+    Ok(file_bytes)
 }
 
 /// Recursively walk a directory and compute the v2 root hash (spec section 4b).
@@ -193,20 +234,7 @@ fn walk_v2(
         }
         let rel_str = parts.join("/");
 
-        let file_bytes = fs::read(&path)?;
-        *total += file_bytes.len() as u64;
-        if entries.len() + 1 > MAX_SKILL_FILES {
-            return Err(canon_err(format!(
-                "skill exceeds {} files",
-                MAX_SKILL_FILES
-            )));
-        }
-        if *total > MAX_SKILL_TOTAL_BYTES {
-            return Err(canon_err(format!(
-                "skill exceeds {} bytes",
-                MAX_SKILL_TOTAL_BYTES
-            )));
-        }
+        let file_bytes = read_capped(&path, &meta, entries.len(), total)?;
         let mut hasher = Sha256::new();
         hasher.update(b"f");
         hasher.update(be64(rel_str.len()));
@@ -223,12 +251,14 @@ fn walk_v2(
 /// Kept only so that pre-1.4 signatures still verify. Per-file digest is
 /// `SHA-256(path || content)`, the root hash is SHA-256 of the concatenated
 /// hex digests, symlinks are skipped and `.schemapin.sig` is excluded at any
-/// depth. Do not use for new signatures.
+/// depth. The same entry-count and total-size caps as [`canonicalize_skill`]
+/// apply. Do not use for new signatures.
 pub fn canonicalize_skill_v1(
     skill_dir: &Path,
 ) -> Result<(Vec<u8>, BTreeMap<String, String>), Error> {
     let mut manifest = BTreeMap::new();
-    walk_v1(skill_dir, skill_dir, &mut manifest)?;
+    let mut total: u64 = 0;
+    walk_v1(skill_dir, skill_dir, &mut manifest, &mut total)?;
 
     if manifest.is_empty() {
         return Err(canon_err("skill directory contains no files".to_string()));
@@ -244,7 +274,12 @@ pub fn canonicalize_skill_v1(
     Ok((root_hash, manifest))
 }
 
-fn walk_v1(base: &Path, dir: &Path, manifest: &mut BTreeMap<String, String>) -> Result<(), Error> {
+fn walk_v1(
+    base: &Path,
+    dir: &Path,
+    manifest: &mut BTreeMap<String, String>,
+    total: &mut u64,
+) -> Result<(), Error> {
     let mut entries: Vec<fs::DirEntry> = fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
     entries.sort_by_key(|e| e.file_name());
 
@@ -255,7 +290,7 @@ fn walk_v1(base: &Path, dir: &Path, manifest: &mut BTreeMap<String, String>) -> 
             continue;
         }
         if meta.is_dir() {
-            walk_v1(base, &path, manifest)?;
+            walk_v1(base, &path, manifest, total)?;
         } else if meta.is_file() {
             if entry.file_name() == SIGNATURE_FILENAME {
                 continue;
@@ -269,7 +304,7 @@ fn walk_v1(base: &Path, dir: &Path, manifest: &mut BTreeMap<String, String>) -> 
                 .collect::<Vec<_>>()
                 .join("/");
 
-            let file_bytes = fs::read(&path)?;
+            let file_bytes = read_capped(&path, &meta, manifest.len(), total)?;
             let mut hasher = Sha256::new();
             hasher.update(rel_str.as_bytes());
             hasher.update(&file_bytes);
@@ -327,11 +362,23 @@ fn extract_frontmatter_name(text: &str) -> Option<String> {
     None
 }
 
-/// Read and parse the `.schemapin.sig` file from a skill directory.
+/// Read and parse the `.schemapin.sig` file from a skill directory. The read
+/// is bounded by [`MAX_SIGNATURE_FILE_BYTES`].
 pub fn load_signature(skill_dir: &Path) -> Result<SkillSignature, Error> {
+    use std::io::Read;
+
     let sig_path = skill_dir.join(SIGNATURE_FILENAME);
-    let data = fs::read_to_string(&sig_path)?;
-    let sig: SkillSignature = serde_json::from_str(&data)?;
+    let mut data = Vec::new();
+    fs::File::open(&sig_path)?
+        .take(MAX_SIGNATURE_FILE_BYTES + 1)
+        .read_to_end(&mut data)?;
+    if data.len() as u64 > MAX_SIGNATURE_FILE_BYTES {
+        return Err(canon_err(format!(
+            "{} exceeds {} bytes",
+            SIGNATURE_FILENAME, MAX_SIGNATURE_FILE_BYTES
+        )));
+    }
+    let sig: SkillSignature = serde_json::from_slice(&data)?;
     Ok(sig)
 }
 
@@ -451,6 +498,12 @@ pub struct VerifyOptions<'a> {
     /// Accept expired signatures (degraded) instead of failing with
     /// `SIGNATURE_EXPIRED`.
     pub allow_expired: bool,
+    /// Accept legacy `schemapin_version: "1.3"` signatures, which cover only
+    /// the root hash and leave every metadata field unsigned. Off by default:
+    /// the version field itself is unsigned, so accepting the legacy format
+    /// implicitly would let anyone downgrade a document. When `false` a legacy
+    /// signature fails with `SIGNATURE_INVALID` before the directory is read.
+    pub allow_legacy_signatures: bool,
 }
 
 /// Sign a skill directory and write `.schemapin.sig`.
@@ -583,8 +636,9 @@ pub fn verify_skill_offline(
 /// 4. Check revocation
 /// 5. TOFU pin check (read-only)
 /// 6. Recompute the root hash, require `skill_hash` to match, verify the
-///    signature (over the whole document for 1.4, over the root hash for
-///    legacy 1.3)
+///    signature (over the whole document for 1.4; legacy 1.3 documents are
+///    rejected unless `opts.allow_legacy_signatures`, then verified over the
+///    root hash)
 /// 7. Expiration check (fail-closed unless `opts.allow_expired`)
 /// 8. Pin on first use, return the result with lineage metadata
 pub fn verify_skill_offline_with_options(
@@ -711,6 +765,15 @@ pub fn verify_skill_offline_with_options(
         );
     }
     let legacy = is_legacy_version(&sig.schemapin_version);
+    if legacy && !opts.allow_legacy_signatures {
+        return VerificationResult::failure(
+            ErrorCode::SignatureInvalid,
+            &format!(
+                "legacy schemapin_version {:?} skill signatures are not accepted by default; re-sign the skill or set allow_legacy_signatures",
+                sig.schemapin_version
+            ),
+        );
+    }
     let canonicalized = if legacy {
         canonicalize_skill_v1(skill_dir)
     } else {
@@ -1013,6 +1076,7 @@ pub fn verify_skill_with_resolver_opts(
             domain: Some(&domain),
             tool_id,
             allow_expired: ropts.allow_expired,
+            allow_legacy_signatures: ropts.allow_legacy_signatures,
         },
     )
 }
@@ -1958,11 +2022,35 @@ mod tests {
             None,
             &VerifyOptions {
                 domain: Some("example.com"),
+                allow_legacy_signatures: true,
                 ..VerifyOptions::default()
             },
         );
         assert!(r.valid, "{:?}", r);
         assert!(r.warnings.iter().any(|w| w == "legacy_signature_format"));
+
+        // Without the explicit opt-in the legacy format is refused, on every
+        // entry point, with a message that names the option.
+        let mut store = KeyPinStore::new();
+        let r = verify_skill_offline_with_options(
+            dir.path(),
+            &discovery,
+            None,
+            None,
+            Some(&mut store),
+            &VerifyOptions {
+                domain: Some("example.com"),
+                ..VerifyOptions::default()
+            },
+        );
+        assert_eq!(r.error_code, Some(ErrorCode::SignatureInvalid));
+        assert!(r
+            .error_message
+            .as_deref()
+            .unwrap()
+            .contains("allow_legacy_signatures"));
+        assert!(store.get_tool("legacy", "example.com").is_none());
+        assert!(!verify_skill_offline(dir.path(), &discovery, None, None, None, None).valid);
 
         sig.schemapin_version = "1.4".to_string();
         write_sig(dir.path(), &sig);
@@ -2002,7 +2090,7 @@ mod tests {
             &VerifyOptions {
                 domain: Some("good.example.com"),
                 tool_id: Some("calc"),
-                allow_expired: false,
+                ..VerifyOptions::default()
             },
         );
         assert_eq!(r.error_code, Some(ErrorCode::DomainMismatch));
@@ -2086,7 +2174,7 @@ mod tests {
         let opts = VerifyOptions {
             domain: Some("example.com"),
             tool_id: Some("t"),
-            allow_expired: false,
+            ..VerifyOptions::default()
         };
         let r = verify_skill_offline_with_options(
             dir.path(),
@@ -2181,5 +2269,73 @@ mod tests {
         let (_, manifest) = canonicalize_skill(dir.path()).unwrap();
         assert!(manifest.contains_key("nested/.schemapin.sig"));
         assert!(!manifest.contains_key(".schemapin.sig"));
+    }
+
+    #[test]
+    fn test_size_cap_is_checked_before_reading() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("big.bin");
+        fs::write(&path, b"12345").unwrap();
+        let meta = fs::metadata(&path).unwrap();
+
+        // Budget exhausted: rejected on the reported size alone.
+        let mut total = MAX_SKILL_TOTAL_BYTES - 4;
+        assert!(read_capped(&path, &meta, 0, &mut total).is_err());
+        assert_eq!(total, MAX_SKILL_TOTAL_BYTES - 4);
+
+        // A stale (smaller) size does not let the read run past the budget.
+        let stale = dir.path().join("small.bin");
+        fs::write(&stale, b"1").unwrap();
+        let stale_meta = fs::metadata(&stale).unwrap();
+        let mut total = MAX_SKILL_TOTAL_BYTES - 4;
+        assert!(read_capped(&path, &stale_meta, 0, &mut total).is_err());
+
+        // Entry-count cap is checked before the file is opened at all.
+        let mut total = 0;
+        let missing = dir.path().join("missing");
+        let err = read_capped(&missing, &meta, MAX_SKILL_FILES, &mut total).unwrap_err();
+        assert!(err.to_string().contains("files"), "{}", err);
+
+        let mut total = MAX_SKILL_TOTAL_BYTES - 5;
+        assert_eq!(read_capped(&path, &meta, 0, &mut total).unwrap(), b"12345");
+        assert_eq!(total, MAX_SKILL_TOTAL_BYTES);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_oversized_sparse_file_rejected_by_both_walks() {
+        let dir = tempdir().unwrap();
+        make_skill_dir(dir.path(), &[("SKILL.md", b"# hi")]);
+        let f = fs::File::create(dir.path().join("huge.bin")).unwrap();
+        f.set_len(MAX_SKILL_TOTAL_BYTES + 1).unwrap();
+        drop(f);
+        assert!(canonicalize_skill(dir.path()).is_err());
+        assert!(canonicalize_skill_v1(dir.path()).is_err());
+    }
+
+    #[test]
+    fn test_legacy_walk_enforces_file_count_cap() {
+        let dir = tempdir().unwrap();
+        for i in 0..=MAX_SKILL_FILES {
+            fs::write(dir.path().join(format!("f{}", i)), b"").unwrap();
+        }
+        let err = canonicalize_skill_v1(dir.path()).unwrap_err();
+        assert!(err.to_string().contains("files"), "{}", err);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_signature_file_read_is_bounded() {
+        let dir = tempdir().unwrap();
+        make_skill_dir(dir.path(), &[("SKILL.md", b"# hi")]);
+        let f = fs::File::create(dir.path().join(".schemapin.sig")).unwrap();
+        f.set_len(MAX_SIGNATURE_FILE_BYTES + 1).unwrap();
+        drop(f);
+        let err = load_signature(dir.path()).unwrap_err();
+        assert!(err.to_string().contains("exceeds"), "{}", err);
+        let kp = generate_key_pair().unwrap();
+        let discovery = build_well_known_response(&kp.public_key_pem, Some("Dev"), vec![], "1.4");
+        let r = verify_skill_offline(dir.path(), &discovery, None, None, None, None);
+        assert_eq!(r.error_code, Some(ErrorCode::SignatureInvalid));
     }
 }

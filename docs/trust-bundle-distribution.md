@@ -49,7 +49,7 @@ The signature covers the **`schemapin-v1` canonicalization** (recursive sorted k
 | `sign_trust_bundle(bundle, private_key_pem, kid, signed_at, expires_at?)` | Stamp authority metadata and write the signature. Derives the authority public key from the private key. |
 | `seed_bundle_authority(store, kid, fingerprint)` / `seed_bundle_authority_from_pem(store, kid, pem)` | Add an authority to the allow-list. |
 | `verify_trust_bundle(bundle, authority_pin_store, allow_first_use=false)` | Verify the signature, reject expired or duplicate-domain bundles, and require the authority to be allow-listed (`BUNDLE_AUTHORITY_UNTRUSTED` otherwise). Returns `{ kid, fingerprint, first_use }`. |
-| `merge_trust_bundles(bundles, authority_precedence?)` | Combine verified bundles from multiple sources, deduplicating by domain: authority precedence first, then the newer parsed timestamp. Returns an **unsigned** bundle to re-sign before redistribution. |
+| `merge_trust_bundles(bundles, authority_precedence?)` | Combine verified bundles from multiple sources, deduplicating by domain: authority precedence first, then the newer parsed timestamp. Discovery documents take the winner; revocation documents for a domain are **unioned** (the winner's entries first, then any fingerprint only the other bundles list), so merging never drops a revocation. Returns an **unsigned** bundle to re-sign before redistribution. |
 | `build_trust_bundle_request` / `build_trust_bundle_response` / `parse_trust_bundle_response` | `schemapin/trustBundle` JSON-RPC envelope helpers for A2A exchange. |
 
 (Function names are camel/Pascal-cased per language — e.g. `signTrustBundle` in JS, `SignTrustBundle` in Go.)
@@ -60,7 +60,7 @@ The signature covers the **`schemapin-v1` canonicalization** (recursive sorted k
 
 1. Require `bundle_authority` and `signature` — else `BUNDLE_UNSIGNED`.
 2. Reject duplicate domain entries — `DISCOVERY_INVALID`.
-3. If `expires_at` is present and in the past (or not strict RFC 3339) — `BUNDLE_EXPIRED`.
+3. If `expires_at` is present and in the past (or not strict RFC 3339) — `BUNDLE_EXPIRED`. If the caller set a maximum age, `signed_at` must also be present, strict RFC 3339, no older than that age and no more than 300 seconds in the future — otherwise `BUNDLE_EXPIRED`.
 4. Look the authority key fingerprint up by `kid`. A different seeded key — an impersonation attempt — fails with `KEY_PIN_MISMATCH`; an unknown `kid` fails with `BUNDLE_AUTHORITY_UNTRUSTED` unless `allow_first_use` was passed.
 5. Verify the signature over the canonical bytes — failure is `SIGNATURE_INVALID`.
 6. Pin the authority on first use only now, and report `first_use` on the result so the host can surface it like any first-use key.
@@ -96,6 +96,23 @@ transport and the receiving pin-store update are the host application's
 responsibility (e.g. a Symbiont coordinator receiving the message over A2A).
 
 ---
+
+## Maximum age
+
+`expires_at` is set by the authority and is optional. A verifier that wants its
+own bound on how old a bundle may be — for example to limit how long a replayed
+bundle that predates a revocation stays acceptable — passes a maximum age to
+`verify_trust_bundle`:
+
+| SDK | Option |
+|-----|--------|
+| Rust | `BundleVerifyOptions { max_age_secs: Some(86_400), .. }` |
+| Python | `verify_trust_bundle(bundle, store, max_age_seconds=86400)` |
+| JavaScript | `verifyTrustBundle(bundle, store, { maxAgeSeconds: 86400 })` |
+| Go | `BundleVerifyOptions{MaxAge: 24 * time.Hour}` |
+
+The check is off by default. When it is on, a bundle without a parseable
+`signed_at` fails with `BUNDLE_EXPIRED`.
 
 ## Key rotation
 

@@ -73,11 +73,9 @@ jobs:
         go-version: '1.21'
 
     - name: Setup Rust
-      uses: actions-rs/toolchain@v1
+      uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9
       with:
         toolchain: stable
-        profile: minimal
-        override: true
 
     - name: Check version consistency
       id: version
@@ -314,11 +312,9 @@ jobs:
       uses: actions/checkout@v4
 
     - name: Setup Rust
-      uses: actions-rs/toolchain@v1
+      uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9
       with:
         toolchain: stable
-        profile: minimal
-        override: true
         components: rustfmt, clippy
 
     - name: Cache Rust dependencies
@@ -365,7 +361,7 @@ jobs:
     - name: Create GitHub Release
       run: |
         PRERELEASE=""
-        if [[ "${{ github.ref_name }}" == *"alpha"* ]] || [[ "${{ github.ref_name }}" == *"beta"* ]] || [[ "${{ github.ref_name }}" == *"rc"* ]]; then
+        if [[ "${REF_NAME}" == *"alpha"* ]] || [[ "${REF_NAME}" == *"beta"* ]] || [[ "${REF_NAME}" == *"rc"* ]]; then
           PRERELEASE="--prerelease"
         fi
         
@@ -375,9 +371,9 @@ jobs:
           GO_ASSETS="go/dist/*.tar.gz go/dist/*.zip go/dist/checksums.txt"
         fi
         
-        gh release create ${{ github.ref_name }} \
-          --title "Release ${{ github.ref_name }}" \
-          --notes "## SchemaPin Release ${{ github.ref_name }}
+        gh release create "$REF_NAME" \
+          --title "Release ${REF_NAME}" \
+          --notes "## SchemaPin Release ${REF_NAME}
 
         Multi-language cryptographic schema integrity verification package.
 
@@ -393,13 +389,13 @@ jobs:
 
         ### Go Installation
         \`\`\`bash
-        go install github.com/ThirdKeyAi/schemapin/go/cmd/...@${{ github.ref_name }}
+        go install github.com/ThirdKeyAi/schemapin/go/cmd/...@${REF_NAME}
         \`\`\`
 
         ### Rust Installation
         \`\`\`toml
         [dependencies]
-        schemapin = \"${{ github.ref_name }}\"
+        schemapin = \"${REF_NAME}\"
         \`\`\`
 
         ### CLI Tools
@@ -436,6 +432,7 @@ jobs:
           $PRERELEASE
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        REF_NAME: ${{ github.ref_name }}
 
 # Required secrets to configure in GitHub repository settings:
 # - NPM_TOKEN: npm authentication token

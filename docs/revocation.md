@@ -81,6 +81,8 @@ Publish a separate signed JSON document at a stable URL — typically `/.well-kn
 }
 ```
 
+The endpoint must be an `https://` URL on the discovery domain or one of its subdomains (for `example.com`: `https://example.com/...` or `https://revocations.example.com/...`, optionally with a port). Verifiers refuse to fetch anything else — another domain, an IP address, a URL with userinfo — and fail verification instead of skipping the check, so a discovery document cannot point a verifier's HTTP client at an arbitrary host.
+
 The revocation document itself looks like this:
 
 ```json

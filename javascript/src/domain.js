@@ -79,3 +79,52 @@ export function isValidDomain(domain) {
         return false;
     }
 }
+
+
+// eslint-disable-next-line no-control-regex
+const ENDPOINT_FORBIDDEN_RE = /[\x00-\x20\x7f\\]/;
+const ENDPOINT_AUTHORITY_RE = /^[A-Za-z0-9.-]+(:[0-9]{1,5})?$/;
+
+/**
+ * Validate a discovery document's `revocation_endpoint` against the domain
+ * the document was resolved for.
+ *
+ * The endpoint is attacker-influenced (it comes from the discovery document),
+ * so before anything is fetched it must be:
+ *
+ * 1. a string starting with exactly `https://`
+ * 2. free of ASCII control characters, spaces and backslashes
+ * 3. `host` or `host:port` in its authority (no userinfo, no IP-literal
+ *    brackets), with a 1-5 digit port
+ * 4. on `domain` itself or one of its subdomains, with the host passing
+ *    {@link validateDomain}
+ *
+ * The authority is extracted textually and restricted to a character set on
+ * which every URL parser agrees, so the host checked here is the host the
+ * HTTP client connects to.
+ *
+ * @param {string} endpoint - The `revocation_endpoint` value
+ * @param {string} domain - The discovery domain
+ * @returns {string} the endpoint, unchanged
+ * @throws {InvalidDomainError}
+ */
+export function validateRevocationEndpoint(endpoint, domain) {
+    const expected = validateDomain(domain);
+    if (typeof endpoint !== 'string' || !endpoint.startsWith('https://')) {
+        throw new InvalidDomainError('revocation_endpoint must be an https:// URL');
+    }
+    if (ENDPOINT_FORBIDDEN_RE.test(endpoint)) {
+        throw new InvalidDomainError('revocation_endpoint contains a control character, space or backslash');
+    }
+    const authority = endpoint.slice('https://'.length).split(/[/?#]/, 1)[0];
+    if (!ENDPOINT_AUTHORITY_RE.test(authority)) {
+        throw new InvalidDomainError(`revocation_endpoint has an invalid authority ${JSON.stringify(authority)}`);
+    }
+    const host = validateDomain(authority.split(':', 1)[0]);
+    if (host !== expected && !host.endsWith(`.${expected}`)) {
+        throw new InvalidDomainError(
+            `revocation_endpoint host ${JSON.stringify(host)} is not ${JSON.stringify(expected)} or a subdomain of it`
+        );
+    }
+    return endpoint;
+}

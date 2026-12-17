@@ -7,8 +7,15 @@ import { join, resolve, sep } from 'node:path';
 
 import { PublicKeyDiscovery } from './discovery.js';
 import { fetchRevocationDocument, RevocationFetchError } from './revocation.js';
-import { findDiscovery, findDuplicateDomain, findRevocation, parseTrustBundle } from './bundle.js';
-import { validateDomain } from './domain.js';
+import {
+    findDiscovery,
+    findDuplicateDomain,
+    findRevocation,
+    normalizeBundledDiscovery,
+    normalizeBundledRevocation,
+    parseTrustBundle
+} from './bundle.js';
+import { InvalidDomainError, validateDomain, validateRevocationEndpoint } from './domain.js';
 
 /**
  * Join a validated domain-derived file name onto `baseDir` and make sure the
@@ -75,12 +82,23 @@ export class WellKnownResolver extends SchemaResolver {
     /**
      * Fetch revocation from the discovery's revocation_endpoint.
      *
-     * @throws {RevocationFetchError} when the endpoint is declared but cannot
-     *   be fetched or parsed (callers fail closed)
+     * The endpoint must be an https URL on `domain` or one of its subdomains
+     * ({@link validateRevocationEndpoint}); anything else is never fetched.
+     *
+     * @throws {RevocationFetchError} when the endpoint is declared but is
+     *   off-domain, or cannot be fetched or parsed (callers fail closed)
      */
     async resolveRevocation(domain, discovery) {
         const endpoint = discovery?.revocation_endpoint;
-        if (!endpoint) return null;
+        if (endpoint === null || endpoint === undefined || endpoint === '') return null;
+        try {
+            validateRevocationEndpoint(endpoint, domain);
+        } catch (e) {
+            if (e instanceof InvalidDomainError) {
+                throw new RevocationFetchError(`revocation_endpoint rejected: ${e.message}`);
+            }
+            throw e;
+        }
         return await fetchRevocationDocument(endpoint, this._timeout);
     }
 }
@@ -109,15 +127,42 @@ export class LocalFileResolver extends SchemaResolver {
         }
     }
 
+    /**
+     * Read `{domain}.revocations.json` from the revocation directory.
+     *
+     * Only a missing file means "no revocation document". A file that exists
+     * but cannot be read or parsed is a {@link RevocationFetchError}, so that
+     * a damaged revocation list fails closed instead of reading as empty.
+     *
+     * @throws {RevocationFetchError}
+     */
     async resolveRevocation(domain, discovery) {
         if (!this._revocationDir) return null;
+        let path;
         try {
-            const path = safeDomainPath(this._revocationDir, domain, '.revocations.json');
-            const data = readFileSync(path, 'utf-8');
-            return JSON.parse(data);
-        } catch {
-            return null;
+            path = safeDomainPath(this._revocationDir, domain, '.revocations.json');
+        } catch (e) {
+            throw new RevocationFetchError(`cannot locate revocation file: ${e.message}`);
         }
+        let data;
+        try {
+            data = readFileSync(path, 'utf-8');
+        } catch (e) {
+            if (e?.code === 'ENOENT') {
+                return null;
+            }
+            throw new RevocationFetchError(`cannot read revocation file ${path}: ${e.message}`);
+        }
+        let doc;
+        try {
+            doc = JSON.parse(data);
+        } catch (e) {
+            throw new RevocationFetchError(`revocation file ${path} is not valid JSON: ${e.message}`);
+        }
+        if (doc === null || typeof doc !== 'object' || Array.isArray(doc) || !Array.isArray(doc.revoked_keys)) {
+            throw new RevocationFetchError(`revocation file ${path} is malformed`);
+        }
+        return doc;
     }
 }
 
@@ -126,6 +171,10 @@ export class LocalFileResolver extends SchemaResolver {
  *
  * Only load bundles you have verified with `verifyTrustBundle`. Bundles with
  * duplicate domain entries are rejected so lookups are unambiguous.
+ *
+ * Entries are returned through the same normalized projection that the
+ * bundle signature covers, so a field or shape the signature does not
+ * protect (an unknown key, a non-array `revoked_keys`) is never acted on.
  */
 export class TrustBundleResolver extends SchemaResolver {
     constructor(bundle) {
@@ -143,11 +192,15 @@ export class TrustBundleResolver extends SchemaResolver {
     }
 
     async resolveDiscovery(domain) {
-        return findDiscovery(this._bundle, domain);
+        const doc = findDiscovery(this._bundle, domain);
+        if (doc === null) return null;
+        const { domain: _, ...rest } = normalizeBundledDiscovery({ ...doc, domain });
+        return rest;
     }
 
     async resolveRevocation(domain, discovery) {
-        return findRevocation(this._bundle, domain);
+        const rev = findRevocation(this._bundle, domain);
+        return rev === null ? null : normalizeBundledRevocation(rev);
     }
 }
 

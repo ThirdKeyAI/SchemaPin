@@ -28,7 +28,8 @@ verifies in every other.
 """
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from dataclasses import replace as _dataclass_replace
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .bundle import BundleAuthority, SchemaPinTrustBundle
@@ -42,6 +43,9 @@ BUNDLE_VERSION_SIGNED = "1.4"
 #: Sentinel "domain" used to key bundle-authority pins in a ``KeyPinStore``.
 #: Authorities are pinned by ``kid``, independent of any tool domain.
 BUNDLE_AUTHORITY_PIN_DOMAIN = "_bundle_authority"
+
+#: How far in the future ``signed_at`` may lie when a maximum age is enforced.
+BUNDLE_SIGNED_AT_SKEW_SECONDS = 300
 
 _DOCUMENT_OPTIONAL_FIELDS = ("developer_name", "contact", "revocation_endpoint")
 
@@ -193,6 +197,7 @@ def verify_trust_bundle(
     bundle: SchemaPinTrustBundle,
     authority_pin_store: KeyPinStore,
     allow_first_use: bool = False,
+    max_age_seconds: Optional[int] = None,
 ) -> BundleVerification:
     """Verify a signed trust bundle against the authority allow-list.
 
@@ -201,7 +206,11 @@ def verify_trust_bundle(
     1. require ``bundle_authority`` + ``signature`` (else ``BUNDLE_UNSIGNED``);
     2. reject duplicate domains (``DISCOVERY_INVALID``);
     3. reject when ``expires_at`` is in the past or unparseable
-       (``BUNDLE_EXPIRED``);
+       (``BUNDLE_EXPIRED``); when ``max_age_seconds`` is given, also reject
+       when ``signed_at`` is missing, unparseable, older than
+       ``max_age_seconds`` or more than 300 s in the future
+       (``BUNDLE_EXPIRED``) -- use it to bound how stale a replayed bundle,
+       and the revocations it carries, can be;
     4. look the authority's key fingerprint up by ``kid`` in
        ``authority_pin_store``: a different pinned key is
        ``KEY_PIN_MISMATCH``; an unknown ``kid`` is
@@ -247,6 +256,29 @@ def verify_trust_bundle(
             raise BundleVerificationError(
                 ErrorCode.BUNDLE_EXPIRED,
                 f"trust bundle expired at {bundle.expires_at}",
+            )
+
+    if max_age_seconds is not None:
+        signed = (
+            _parse_rfc3339(bundle.signed_at) if bundle.signed_at is not None else None
+        )
+        if signed is None:
+            raise BundleVerificationError(
+                ErrorCode.BUNDLE_EXPIRED,
+                f"missing or unparseable signed_at {bundle.signed_at!r}; "
+                f"a maximum bundle age is enforced",
+            )
+        now = datetime.now(timezone.utc)
+        if now - signed > timedelta(seconds=max_age_seconds):
+            raise BundleVerificationError(
+                ErrorCode.BUNDLE_EXPIRED,
+                f"trust bundle signed at {bundle.signed_at} is older than "
+                f"the maximum age of {max_age_seconds} seconds",
+            )
+        if signed - now > timedelta(seconds=BUNDLE_SIGNED_AT_SKEW_SECONDS):
+            raise BundleVerificationError(
+                ErrorCode.BUNDLE_EXPIRED,
+                f"trust bundle signed_at {bundle.signed_at} is in the future",
             )
 
     try:
@@ -324,6 +356,11 @@ def merge_trust_bundles(
     ``created_at``) second. Unparseable timestamps rank oldest, so a bundle
     cannot win a merge by claiming a bogus future date.
 
+    Revocations are never dropped by a merge: for each domain the winning
+    revocation document is kept and the ``revoked_keys`` of every
+    lower-ranked document for that domain are appended to it (rank order,
+    skipping fingerprints already present), so the result is the union.
+
     Merge only bundles you have already verified with
     :func:`verify_trust_bundle`.
 
@@ -333,7 +370,7 @@ def merge_trust_bundles(
     before redistribution.
     """
     docs: Dict[str, Any] = {}  # domain -> (rank, document)
-    revs: Dict[str, Any] = {}  # domain -> (rank, RevocationDocument)
+    revs: Dict[str, List[Any]] = {}  # domain -> [(rank, RevocationDocument)]
     newest_ts: Optional[datetime] = None
     newest_raw = ""
 
@@ -348,13 +385,23 @@ def merge_trust_bundles(
             if existing is None or existing[0] < rank:
                 docs[domain] = (rank, d)
         for r in b.revocations:
-            existing = revs.get(r.domain)
-            if existing is None or existing[0] < rank:
-                revs[r.domain] = (rank, r)
+            revs.setdefault(r.domain, []).append((rank, r))
 
     documents = [v[1] for v in docs.values()]
     documents.sort(key=lambda d: d.get("domain", ""))
-    revocations = [v[1] for v in revs.values()]
+    revocations = []
+    for candidates in revs.values():
+        # Stable sort: highest rank first, earlier input bundle first on ties.
+        ordered = sorted(candidates, key=lambda c: c[0], reverse=True)
+        winner = ordered[0][1]
+        keys = []
+        seen = set()
+        for _, doc in ordered:
+            for key in doc.revoked_keys:
+                if key.fingerprint not in seen:
+                    seen.add(key.fingerprint)
+                    keys.append(key)
+        revocations.append(_dataclass_replace(winner, revoked_keys=keys))
     revocations.sort(key=lambda r: r.domain)
 
     return SchemaPinTrustBundle(

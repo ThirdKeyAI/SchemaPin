@@ -84,9 +84,122 @@ pub fn is_valid_domain(domain: &str) -> bool {
     validate_domain(domain).is_ok()
 }
 
+/// Validate a discovery document's `revocation_endpoint` against the domain
+/// the document was resolved for.
+///
+/// The endpoint must be an `https://` URL whose host is `domain` or a
+/// subdomain of it. A discovery document is attacker-influenced input, so an
+/// unconstrained endpoint would let it steer the verifier's HTTP client at
+/// arbitrary hosts. Rules:
+///
+/// - starts with exactly `https://`
+/// - contains no ASCII control characters, spaces or backslashes
+/// - the authority (up to the first `/`, `?` or `#`) is `host` or `host:port`
+///   with a 1-5 digit port and no userinfo
+/// - `host` passes [`validate_domain`] and equals `domain` or ends with
+///   `"." + domain`
+///
+/// Returns the normalized (lowercase) host.
+pub fn validate_revocation_endpoint(endpoint: &str, domain: &str) -> Result<String, Error> {
+    let domain = validate_domain(domain)?;
+    let bad = |why: &str| invalid(format!("revocation_endpoint {:?} {}", endpoint, why));
+
+    let rest = endpoint
+        .strip_prefix("https://")
+        .ok_or_else(|| bad("must be an https:// URL"))?;
+    if endpoint
+        .chars()
+        .any(|c| c.is_ascii_control() || c == ' ' || c == '\\')
+    {
+        return Err(bad("contains a control character, space or backslash"));
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    if let Some(port) = port {
+        if port.is_empty() || port.len() > 5 || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(bad("has an invalid port"));
+        }
+    }
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return Err(bad("has an invalid host"));
+    }
+    let host = validate_domain(host).map_err(|e| bad(&format!("has an invalid host: {}", e)))?;
+    if host != domain && !host.ends_with(&format!(".{}", domain)) {
+        return Err(bad(&format!(
+            "is not on the discovery domain {:?} or a subdomain of it",
+            domain
+        )));
+    }
+    Ok(host)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revocation_endpoint_must_be_on_the_discovery_domain() {
+        for ok in [
+            "https://example.com/revocations.json",
+            "https://EXAMPLE.com",
+            "https://revocations.example.com/r.json?x=1#f",
+            "https://a.b.example.com:8443/r.json",
+        ] {
+            assert!(
+                validate_revocation_endpoint(ok, "Example.com").is_ok(),
+                "{:?} must be accepted",
+                ok
+            );
+        }
+        assert_eq!(
+            validate_revocation_endpoint("https://R.Example.com/x", "example.com").unwrap(),
+            "r.example.com"
+        );
+        for bad in [
+            "",
+            "http://example.com/r.json",
+            "HTTPS://example.com/r.json",
+            "//example.com/r.json",
+            "https://",
+            "https:///r.json",
+            "https://evil.com/r.json",
+            "https://evil.com/example.com",
+            "https://evil.com?example.com",
+            "https://evil.com#.example.com",
+            "https://notexample.com/r.json",
+            "https://example.com.evil.com/r.json",
+            "https://example.com@evil.com/r.json",
+            "https://evil.com\\@example.com/r.json",
+            "https://evil.com\\.example.com/r.json",
+            "https://user:pw@example.com/r.json",
+            "https://example.com:/r.json",
+            "https://example.com:123456/r.json",
+            "https://example.com:80a/r.json",
+            "https://127.0.0.1/r.json",
+            "https://[::1]/r.json",
+            "https://localhost/r.json",
+            "https://example.com/r.json\n",
+            "https://example.com/a b",
+            "https://exa\tmple.com/r.json",
+            "https://ex\u{e4}mple.com/r.json",
+            "https://example.com./r.json",
+        ] {
+            assert!(
+                validate_revocation_endpoint(bad, "example.com").is_err(),
+                "{:?} must be rejected",
+                bad
+            );
+        }
+        // The discovery domain itself is validated too.
+        assert!(validate_revocation_endpoint("https://example.com/r", "example.com/x").is_err());
+    }
 
     #[test]
     fn accepts_valid_domains() {

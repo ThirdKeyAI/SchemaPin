@@ -36,6 +36,12 @@ export const BUNDLE_VERSION_SIGNED = '1.4';
 export const BUNDLE_AUTHORITY_PIN_DOMAIN = '_bundle_authority';
 
 /**
+ * How far in the future `signed_at` may lie when a maximum bundle age is
+ * enforced (clock-skew allowance, seconds).
+ */
+export const BUNDLE_SIGNED_AT_FUTURE_SKEW_SECONDS = 300;
+
+/**
  * Build a verification-style Error carrying a structured `.code`.
  *
  * @param {string} code - One of {@link ErrorCode}
@@ -54,8 +60,12 @@ const DOCUMENT_OPTIONAL_FIELDS = ['developer_name', 'contact', 'revocation_endpo
  * Project a bundled discovery entry onto the signed field set (mirrors the
  * Rust serde output: optional strings omitted when absent, `revoked_keys`
  * always present).
+ *
+ * This projection is exactly what a bundle signature covers. Consumers of a
+ * verified bundle (see `TrustBundleResolver`) must read entries through it so
+ * that fields or shapes the signature does not protect are never acted on.
  */
-function normalizeDocument(doc) {
+export function normalizeBundledDiscovery(doc) {
     const out = {
         domain: doc.domain ?? '',
         schema_version: doc.schema_version ?? '',
@@ -70,7 +80,10 @@ function normalizeDocument(doc) {
     return out;
 }
 
-function normalizeRevocation(rev) {
+/**
+ * Project a bundled revocation document onto the signed field set.
+ */
+export function normalizeBundledRevocation(rev) {
     return {
         schemapin_version: rev.schemapin_version ?? '',
         domain: rev.domain ?? '',
@@ -95,8 +108,8 @@ function signingBytes(bundle) {
     const obj = {
         schemapin_bundle_version: bundle.schemapin_bundle_version,
         created_at: bundle.created_at,
-        documents: (bundle.documents ?? []).map(normalizeDocument),
-        revocations: (bundle.revocations ?? []).map(normalizeRevocation)
+        documents: (bundle.documents ?? []).map(normalizeBundledDiscovery),
+        revocations: (bundle.revocations ?? []).map(normalizeBundledRevocation)
     };
     if (bundle.bundle_authority) {
         obj.bundle_authority = { kid: bundle.bundle_authority.kid, public_key_pem: bundle.bundle_authority.public_key_pem };
@@ -293,13 +306,31 @@ export function signTrustBundle(bundle, privateKeyPem, kid, signedAt, expiresAt 
  * authorities with {@link seedBundleAuthority}; treat `allowFirstUse`
  * exactly like TOFU for a tool key (prompt the user, log it).
  *
+ * Freshness: `expires_at` is optional and set by the authority. Verifiers
+ * that want their own bound pass `maxAgeSeconds`; the bundle then needs a
+ * strict RFC 3339 `signed_at` that is no older than that many seconds and no
+ * more than {@link BUNDLE_SIGNED_AT_FUTURE_SKEW_SECONDS} in the future
+ * (`BUNDLE_EXPIRED` otherwise).
+ *
  * @param {Object} bundle - Signed trust bundle
  * @param {import('./verification.js').KeyPinStore} authorityPinStore
- * @param {boolean} [allowFirstUse=false]
+ * @param {boolean|{ allowFirstUse?: boolean, maxAgeSeconds?: number|null }} [options=false]
+ *   Either the legacy `allowFirstUse` boolean or an options object.
  * @returns {{ kid: string, fingerprint: string, first_use: boolean }}
  * @throws {Error} With `.code` set to the relevant {@link ErrorCode}
  */
-export function verifyTrustBundle(bundle, authorityPinStore, allowFirstUse = false) {
+export function verifyTrustBundle(bundle, authorityPinStore, options = false) {
+    let allowFirstUse = false;
+    let maxAgeSeconds = null;
+    if (options !== null && typeof options === 'object') {
+        allowFirstUse = options.allowFirstUse === true;
+        maxAgeSeconds = options.maxAgeSeconds ?? null;
+    } else {
+        allowFirstUse = options === true;
+    }
+    if (maxAgeSeconds !== null && !(typeof maxAgeSeconds === 'number' && Number.isFinite(maxAgeSeconds) && maxAgeSeconds > 0)) {
+        throw new TypeError('maxAgeSeconds must be a positive finite number');
+    }
     const authority = bundle.bundle_authority;
     if (!authority) {
         throw bundleError(ErrorCode.BUNDLE_UNSIGNED, 'trust bundle has no bundle_authority');
@@ -326,6 +357,29 @@ export function verifyTrustBundle(bundle, authorityPinStore, allowFirstUse = fal
             throw bundleError(
                 ErrorCode.BUNDLE_EXPIRED,
                 `trust bundle expired at ${bundle.expires_at}`
+            );
+        }
+    }
+
+    if (maxAgeSeconds !== null) {
+        const signedAt = typeof bundle.signed_at === 'string' ? parseRfc3339(bundle.signed_at) : null;
+        if (signedAt === null) {
+            throw bundleError(
+                ErrorCode.BUNDLE_EXPIRED,
+                'trust bundle has no parseable signed_at; a maximum age cannot be enforced'
+            );
+        }
+        const now = Date.now();
+        if (signedAt - now > BUNDLE_SIGNED_AT_FUTURE_SKEW_SECONDS * 1000) {
+            throw bundleError(
+                ErrorCode.BUNDLE_EXPIRED,
+                `trust bundle signed_at ${bundle.signed_at} is in the future`
+            );
+        }
+        if (now - signedAt > maxAgeSeconds * 1000) {
+            throw bundleError(
+                ErrorCode.BUNDLE_EXPIRED,
+                `trust bundle signed at ${bundle.signed_at} is older than the maximum age of ${maxAgeSeconds} seconds`
             );
         }
     }
@@ -392,8 +446,39 @@ function rankGreater(a, b) {
 }
 
 /**
+ * Union the revocation documents collected for one domain.
+ *
+ * @param {Array<{ rank: [number, number], doc: Object }>} candidates - in input order
+ * @returns {Object} copy of the highest-ranked document carrying every revoked key
+ */
+function unionRevocations(candidates) {
+    // Array.prototype.sort is stable, so equal ranks keep input order.
+    const ordered = [...candidates].sort((a, b) => (rankGreater(a.rank, b.rank) ? -1 : rankGreater(b.rank, a.rank) ? 1 : 0));
+    const seen = new Set();
+    const revokedKeys = [];
+    for (const { doc } of ordered) {
+        for (const entry of Array.isArray(doc.revoked_keys) ? doc.revoked_keys : []) {
+            const fingerprint = entry?.fingerprint;
+            if (seen.has(fingerprint)) {
+                continue;
+            }
+            seen.add(fingerprint);
+            revokedKeys.push(entry);
+        }
+    }
+    return { ...ordered[0].doc, revoked_keys: revokedKeys };
+}
+
+/**
  * Merge trust bundles, deduplicating discovery + revocation documents by
  * domain.
+ *
+ * Revocations are never dropped by a merge: for each domain the result is
+ * the winning revocation document with `revoked_keys` extended by every
+ * entry from the lower-ranked documents whose fingerprint is not already
+ * present (rank order, then input order). A stale or lower-precedence bundle
+ * therefore cannot be used to hide a revocation, and a higher-precedence one
+ * cannot erase it.
  *
  * When two bundles carry the same domain the winner is chosen by
  * `authorityPrecedence` first (a list of authority `kid` values, earlier
@@ -430,16 +515,16 @@ export function mergeTrustBundles(bundles, authorityPrecedence = null) {
             }
         }
         for (const r of b.revocations ?? []) {
-            const existing = revs.get(r.domain);
-            if (!existing || rankGreater(rank, existing.rank)) {
-                revs.set(r.domain, { rank, doc: r });
+            if (!revs.has(r.domain)) {
+                revs.set(r.domain, []);
             }
+            revs.get(r.domain).push({ rank, doc: r });
         }
     }
 
     const byDomain = (a, b) => (a.domain < b.domain ? -1 : a.domain > b.domain ? 1 : 0);
     const documents = [...docs.values()].map((e) => e.doc).sort(byDomain);
-    const revocations = [...revs.values()].map((e) => e.doc).sort(byDomain);
+    const revocations = [...revs.values()].map(unionRevocations).sort(byDomain);
 
     return {
         schemapin_bundle_version: BUNDLE_VERSION_SIGNED,

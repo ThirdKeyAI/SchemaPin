@@ -12,7 +12,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
 from fastapi.testclient import TestClient  # noqa: E402
 
 from schemapin.crypto import KeyManager  # noqa: E402
-from well_known_server import ServerConfig, create_app  # noqa: E402
+from well_known_server import (  # noqa: E402
+    RateLimiter,
+    ServerConfig,
+    ServerKeyManager,
+    create_app,
+)
 
 
 def _pem():
@@ -151,3 +156,50 @@ def test_rate_limit(tmp_path):
     client = TestClient(create_app(ServerConfig(path, setup_logging=False)))
     codes = [client.get("/health").status_code for _ in range(5)]
     assert codes == [200, 200, 200, 429, 429]
+
+
+def test_rate_limiter_evicts_idle_clients():
+    import time
+
+    limiter = RateLimiter(5)
+    start = time.monotonic()
+    for i in range(500):
+        assert limiter.allow(f"198.51.100.{i}", now=start)
+    assert len(limiter._hits) == 500
+    # One request after the window has passed sweeps every idle client.
+    assert limiter.allow("203.0.113.1", now=start + 61.0)
+    assert set(limiter._hits) == {"203.0.113.1"}
+
+
+def test_request_path_is_escaped_in_logs(server, caplog):
+    import logging
+
+    from well_known_server import _log_safe
+
+    assert _log_safe("/a\r\nFORGED \x1b[31m\u2028") == "/a\\r\\nFORGED \\x1b[31m\\u2028"
+
+    with caplog.at_level(logging.INFO, logger="well_known_server"):
+        server.get("/x%1b[31mFORGED%0a")
+    lines = [r.getMessage() for r in caplog.records if "FORGED" in r.getMessage()]
+    assert lines, "request was not logged"
+    for line in lines:
+        assert "\r" not in line and "\n" not in line and "\x1b" not in line
+        assert "\\x1b[31mFORGED" in line
+
+
+def test_key_file_write_is_atomic(tmp_path, monkeypatch):
+    import os
+
+    manager = ServerKeyManager(tmp_path / "keys")
+    assert manager.save_developer_data("alice.example.com", {"revoked_keys": ["sha256:aa"]})
+    key_file = manager.get_developer_key_file("alice.example.com")
+    before = key_file.read_text()
+
+    def boom(src, dst):
+        raise OSError("simulated crash before rename")
+
+    monkeypatch.setattr(os, "replace", boom)
+    assert not manager.save_developer_data("alice.example.com", {"revoked_keys": []})
+    # The previous file is untouched and no temporary file is left behind.
+    assert key_file.read_text() == before
+    assert [p.name for p in key_file.parent.iterdir()] == [key_file.name]

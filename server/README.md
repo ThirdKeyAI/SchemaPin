@@ -59,8 +59,18 @@ docker build -t schemapin-server .
 
 2. **Run Container**
 ```bash
-docker run -p 8000:8000 -v $(pwd)/keys:/app/keys schemapin-server
+docker run -p 8000:8000 \
+  -v $(pwd)/config.json:/app/config.json:ro \
+  -v $(pwd)/keys:/app/keys \
+  schemapin-server
 ```
+
+`config.json`, `keys/`, `logs/` and `backups/` are excluded from the build
+context by [`.dockerignore`](.dockerignore), so an admin token or key material
+in the working directory is never baked into the image. The server does not
+start without a configuration file: mount one as shown (set `server.host` to
+`0.0.0.0` in it to make the server reachable from outside the container) and
+supply the admin token through `SCHEMAPIN_ADMIN_TOKEN` rather than the file.
 
 ## API Endpoints
 

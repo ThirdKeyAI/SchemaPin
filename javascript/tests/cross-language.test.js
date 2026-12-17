@@ -131,13 +131,45 @@ describe('cross-language skill fixtures', () => {
         }
     });
 
-    test('legacy 1.3 fixture verifies with a warning', () => {
+    test('legacy 1.3 fixture is rejected by default and verifies only on opt-in', () => {
         const skillDir = join(SKILL_FIXTURES, expected.legacy_v13.skill_dir);
         const { rootHash, manifest } = canonicalizeSkillV1(skillDir);
         assert.strictEqual(`sha256:${rootHash.toString('hex')}`, expected.legacy_v13.skill_hash);
         assert.deepStrictEqual(manifest, expected.legacy_v13.file_manifest);
-        const result = verifySkillOffline(skillDir, expected.discovery, null, null, null, null, expected.domain);
+
+        const rejected = verifySkillOffline(skillDir, expected.discovery, null, null, null, null, expected.domain);
+        assert.strictEqual(rejected.valid, false, JSON.stringify(rejected));
+        assert.strictEqual(rejected.error_code, ErrorCode.SIGNATURE_INVALID);
+        assert.match(rejected.error_message, /legacy schemapin_version "1\.3"/);
+
+        const result = verifySkillOffline(skillDir, expected.discovery, null, null, null, null, expected.domain, false, true);
         assert.strictEqual(result.valid, true, JSON.stringify(result));
         assert.ok(result.warnings.includes('legacy_signature_format'));
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Point-encoding independent fingerprints
+// ---------------------------------------------------------------------------
+
+import { ErrorCode } from '../src/verification.js';
+
+describe('cross-language compressed-point key', () => {
+    const k = JSON.parse(readFileSync(join(SIGNATURES, 'compressed-key.json'), 'utf-8'));
+    const v = JSON.parse(readFileSync(join(SIGNATURES, 'schema-signature.json'), 'utf-8'));
+
+    test('compressed and uncompressed encodings share one fingerprint', () => {
+        assert.strictEqual(KeyManager.calculateKeyFingerprint(k.public_key_pem_uncompressed), k.fingerprint);
+        assert.strictEqual(KeyManager.calculateKeyFingerprint(k.public_key_pem_compressed), k.fingerprint);
+        assert.notStrictEqual(k.fingerprint, `sha256:${k.compressed_spki_sha256}`);
+        assert.strictEqual(k.fingerprint, v.key_fingerprint);
+    });
+
+    test('schema signature vector verifies with the compressed PEM', () => {
+        const digest = SchemaPinCore.hashCanonical(v.canonical);
+        const key = KeyManager.loadPublicKeyPem(k.public_key_pem_compressed);
+        assert.strictEqual(SignatureManager.verifySchemaSignature(digest, v.signature, key), true);
+        const tampered = SchemaPinCore.canonicalizeAndHash(v.tampered_schema);
+        assert.strictEqual(SignatureManager.verifySchemaSignature(tampered, v.signature, key), false);
     });
 });

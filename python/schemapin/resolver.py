@@ -7,8 +7,12 @@ from typing import Any, Dict, List, Optional
 
 from .bundle import SchemaPinTrustBundle
 from .discovery import PublicKeyDiscovery
-from .domain import InvalidDomainError, validate_domain
-from .revocation import RevocationDocument, fetch_revocation_document
+from .domain import InvalidDomainError, validate_domain, validate_revocation_endpoint
+from .revocation import (
+    RevocationDocument,
+    RevocationFetchError,
+    fetch_revocation_document,
+)
 
 
 def _safe_domain_path(base_dir: str, domain: str, suffix: str) -> Optional[str]:
@@ -71,13 +75,23 @@ class WellKnownResolver(SchemaResolver):
     ) -> Optional[RevocationDocument]:
         """Fetch revocation from the discovery's revocation_endpoint.
 
+        The endpoint must be an ``https://`` URL on ``domain`` or one of its
+        subdomains; anything else is never fetched.
+
         Raises:
-            RevocationFetchError: when the endpoint is declared but cannot be
-                fetched or parsed (callers fail closed).
+            RevocationFetchError: when the endpoint is declared but is not on
+                the discovery domain, or cannot be fetched or parsed (callers
+                fail closed).
         """
         endpoint = discovery.get("revocation_endpoint")
-        if not endpoint:
+        if endpoint is None or endpoint == "":
             return None
+        try:
+            validate_revocation_endpoint(endpoint, domain)
+        except InvalidDomainError as e:
+            raise RevocationFetchError(
+                f"refusing to fetch revocation document: {e}"
+            ) from e
         return fetch_revocation_document(endpoint, timeout=self._timeout)
 
 
@@ -110,18 +124,28 @@ class LocalFileResolver(SchemaResolver):
     def resolve_revocation(
         self, domain: str, discovery: Dict[str, Any]
     ) -> Optional[RevocationDocument]:
-        """Read {domain}.revocations.json from the revocation directory."""
+        """Read {domain}.revocations.json from the revocation directory.
+
+        Only a missing file means "no revocation document". A file that
+        exists but cannot be read or parsed raises
+        :class:`~schemapin.revocation.RevocationFetchError` so callers fail
+        closed instead of treating a damaged file as "nothing revoked".
+        """
         if not self._revocation_dir:
             return None
         path = _safe_domain_path(self._revocation_dir, domain, ".revocations.json")
         if path is None:
             return None
         try:
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 data = json.load(f)
-                return RevocationDocument.from_dict(data)
-        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+            return RevocationDocument.from_dict(data)
+        except FileNotFoundError:
             return None
+        except (OSError, AttributeError, KeyError, TypeError, ValueError) as e:
+            raise RevocationFetchError(
+                f"cannot load revocation document {path}: {e}"
+            ) from e
 
 
 class TrustBundleResolver(SchemaResolver):

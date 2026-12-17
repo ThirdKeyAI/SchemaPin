@@ -245,7 +245,10 @@ Key pinning with BoltDB storage.
 keyPinning, err := pinning.NewKeyPinning(dbPath, pinning.PinningModeInteractive, handler)
 
 // Pin and verify keys
+// PinKey is insert-only: it fails with pinning.ErrKeyAlreadyPinned when a
+// different key is already pinned. Use ReplacePinnedKey to accept a key change.
 err = keyPinning.PinKey(toolID, publicKeyPEM, domain, developerName)
+err = keyPinning.ReplacePinnedKey(toolID, newPublicKeyPEM, domain, developerName)
 isPinned := keyPinning.IsKeyPinned(toolID)
 pinnedKeys, err := keyPinning.ListPinnedKeys()
 ```

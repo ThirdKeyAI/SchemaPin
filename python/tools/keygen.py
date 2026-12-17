@@ -70,14 +70,32 @@ def calculate_rsa_fingerprint(public_key):
     return f"sha256:{fingerprint.finalize().hex()}"
 
 
-def write_private_file(path: Path, data: bytes) -> None:
-    """Write ``data`` to ``path`` with owner-only permissions (0600)."""
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+def write_private_file(path: Path, data: bytes, force: bool = False) -> None:
+    """Create ``path`` with owner-only permissions (0600) and write ``data``.
+
+    The file is created exclusively (``O_EXCL``) and never through a symlink
+    (``O_NOFOLLOW``), so it has mode 0600 from the moment it exists and an
+    existing file or link is never written through. An existing ``path`` is
+    an error unless ``force`` is set, in which case it is unlinked first
+    (a symlink is removed, not followed) and then created exclusively.
+
+    Raises:
+        FileExistsError: When ``path`` exists and ``force`` is not set.
+    """
+    if force:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     try:
-        os.write(fd, data)
-    finally:
-        os.close(fd)
-    os.chmod(path, 0o600)
+        fd = os.open(str(path), flags, 0o600)
+    except FileExistsError:
+        raise FileExistsError(
+            f"refusing to overwrite existing private key file {path} (use --force to replace it)"
+        ) from None
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
 
 
 def main():
@@ -151,6 +169,12 @@ Examples:
     )
 
     parser.add_argument(
+        '--force',
+        action='store_true',
+        help='Replace an existing private key file (default: refuse to overwrite)'
+    )
+
+    parser.add_argument(
         '--verbose', '-v',
         action='store_true',
         help='Verbose output'
@@ -202,13 +226,14 @@ Examples:
         private_key_file = args.output_dir / f"{args.prefix}_private{ext}"
         public_key_file = args.output_dir / f"{args.prefix}_public{ext}"
 
-        # Write key files. The private key is created with mode 0600 so it is
-        # never world-readable, regardless of the process umask.
+        # Write key files. The private key is created exclusively with mode
+        # 0600, so it is never world-readable and an existing key (or a
+        # symlink planted at that path) is not overwritten without --force.
         if args.format == 'pem':
-            write_private_file(private_key_file, private_key_data.encode('utf-8'))
+            write_private_file(private_key_file, private_key_data.encode('utf-8'), args.force)
             public_key_file.write_text(public_key_data)
         else:  # DER
-            write_private_file(private_key_file, private_key_data)
+            write_private_file(private_key_file, private_key_data, args.force)
             public_key_file.write_bytes(public_key_data)
 
         # Generate .well-known template if requested

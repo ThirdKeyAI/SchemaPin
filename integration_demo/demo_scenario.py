@@ -63,6 +63,9 @@ class DemoRunner:
             private_key_pem = KeyManager.export_private_key_pem(private_key)
             public_key_pem = KeyManager.export_public_key_pem(public_key)
             
+            # Private keys are created owner-only (0600), never world-readable.
+            private_key_file.touch(mode=0o600)
+            private_key_file.chmod(0o600)
             private_key_file.write_text(private_key_pem)
             public_key_file.write_text(public_key_pem)
             

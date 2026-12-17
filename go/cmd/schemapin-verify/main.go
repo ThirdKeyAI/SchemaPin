@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -16,6 +17,7 @@ import (
 	"github.com/ThirdKeyAi/schemapin/go/pkg/core"
 	"github.com/ThirdKeyAi/schemapin/go/pkg/crypto"
 	"github.com/ThirdKeyAi/schemapin/go/pkg/discovery"
+	domainpkg "github.com/ThirdKeyAi/schemapin/go/pkg/domain"
 	"github.com/ThirdKeyAi/schemapin/go/pkg/interactive"
 	"github.com/ThirdKeyAi/schemapin/go/pkg/pinning"
 )
@@ -186,16 +188,12 @@ func processStdin() (VerificationResult, error) {
 		return VerificationResult{}, fmt.Errorf("failed to read from stdin: %w", err)
 	}
 
-	var signedSchema SignedSchema
-	if err := json.Unmarshal(stdinData, &signedSchema); err != nil {
-		return VerificationResult{}, fmt.Errorf("failed to parse JSON from stdin: %w", err)
+	signedSchema, err := parseSignedSchema(stdinData)
+	if err != nil {
+		return VerificationResult{}, fmt.Errorf("failed to parse signed schema from stdin: %w", err)
 	}
 
-	if signedSchema.Schema == nil || signedSchema.Signature == "" {
-		return VerificationResult{}, fmt.Errorf("invalid signed schema format from stdin")
-	}
-
-	result, err := verifySignedSchema(&signedSchema)
+	result, err := verifySignedSchema(signedSchema)
 	if err != nil {
 		return VerificationResult{}, err
 	}
@@ -256,16 +254,41 @@ func loadSignedSchema(schemaPath string) (*SignedSchema, error) {
 		return nil, fmt.Errorf("failed to read schema file: %w", err)
 	}
 
-	var signedSchema SignedSchema
-	if err := json.Unmarshal(data, &signedSchema); err != nil {
+	signedSchema, err := parseSignedSchema(data)
+	if err != nil {
 		return nil, fmt.Errorf("failed to parse JSON schema: %w", err)
 	}
+	return signedSchema, nil
+}
 
-	if signedSchema.Schema == nil || signedSchema.Signature == "" {
-		return nil, fmt.Errorf("invalid signed schema format - missing required fields")
+// parseSignedSchema decodes a signed-schema envelope with the strict parser:
+// duplicate object keys (at any depth), NaN/Infinity and unsafe numbers are
+// rejected, so the bytes that are verified cannot differ from what another
+// JSON parser would hand to the tool.
+func parseSignedSchema(data []byte) (*SignedSchema, error) {
+	obj, err := core.ParseSchemaObject(data)
+	if err != nil {
+		return nil, err
 	}
-
-	return &signedSchema, nil
+	signed := &SignedSchema{}
+	var ok bool
+	if signed.Schema, ok = obj["schema"].(map[string]interface{}); !ok {
+		return nil, fmt.Errorf("invalid signed schema format - \"schema\" must be an object")
+	}
+	if signed.Signature, ok = obj["signature"].(string); !ok || signed.Signature == "" {
+		return nil, fmt.Errorf("invalid signed schema format - \"signature\" must be a non-empty string")
+	}
+	if v, present := obj["signed_at"]; present {
+		if signed.SignedAt, ok = v.(string); !ok {
+			return nil, fmt.Errorf("invalid signed schema format - \"signed_at\" must be a string")
+		}
+	}
+	if v, present := obj["metadata"]; present && v != nil {
+		if signed.Metadata, ok = v.(map[string]interface{}); !ok {
+			return nil, fmt.Errorf("invalid signed schema format - \"metadata\" must be an object")
+		}
+	}
+	return signed, nil
 }
 
 func verifySignedSchema(signedSchema *SignedSchema) (VerificationResult, error) {
@@ -290,8 +313,7 @@ func verifyWithPublicKey(schema map[string]interface{}, signature string) (Verif
 	}
 
 	// Canonicalize and hash schema
-	core := core.NewSchemaPinCore()
-	schemaHash, err := core.CanonicalizeAndHash(schema)
+	schemaHash, err := core.NewSchemaPinCore().CanonicalizeAndHash(schema)
 	if err != nil {
 		return VerificationResult{}, fmt.Errorf("failed to canonicalize schema: %w", err)
 	}
@@ -314,6 +336,13 @@ func verifyWithPublicKey(schema map[string]interface{}, signature string) (Verif
 }
 
 func verifyWithDiscovery(schema map[string]interface{}, signature string) (VerificationResult, error) {
+	// The normalized domain is used for discovery and as the pin key, so
+	// "Example.COM" and "example.com" share one pin.
+	normalizedDomain, err := domainpkg.ValidateDomain(domain)
+	if err != nil {
+		return VerificationResult{}, err
+	}
+
 	// Initialize discovery
 	discoveryClient := discovery.NewPublicKeyDiscovery()
 
@@ -321,25 +350,18 @@ func verifyWithDiscovery(schema map[string]interface{}, signature string) (Verif
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	publicKeyPEM, err := discoveryClient.GetPublicKeyPEM(ctx, domain)
+	publicKeyPEM, err := discoveryClient.GetPublicKeyPEM(ctx, normalizedDomain)
 	if err != nil {
 		return VerificationResult{}, fmt.Errorf("failed to discover public key: %w", err)
 	}
 
-	// Load public key
-	keyManager := crypto.NewKeyManager()
-	publicKey, err := keyManager.LoadPublicKeyPEM(publicKeyPEM)
-	if err != nil {
-		return VerificationResult{}, fmt.Errorf("failed to load discovered public key: %w", err)
-	}
-
 	// Check if key is revoked. Fail-closed: if the revocation status cannot
 	// be determined the key is not trusted.
-	isNotRevoked, err := discoveryClient.ValidateKeyNotRevoked(ctx, publicKeyPEM, domain)
+	isNotRevoked, err := discoveryClient.ValidateKeyNotRevoked(ctx, publicKeyPEM, normalizedDomain)
 	if err != nil {
 		return VerificationResult{
 			Valid:              false,
-			VerificationMethod: "discovery",
+			VerificationMethod: getVerificationMethod(),
 			Error:              fmt.Sprintf("revocation status unavailable (fail-closed): %v", err),
 		}, nil
 	}
@@ -347,63 +369,12 @@ func verifyWithDiscovery(schema map[string]interface{}, signature string) (Verif
 	if !isNotRevoked {
 		return VerificationResult{
 			Valid:              false,
-			VerificationMethod: "discovery",
+			VerificationMethod: getVerificationMethod(),
 			Error:              "public key has been revoked",
 		}, nil
 	}
 
-	// Handle pinning when --interactive or --auto-pin is given. --auto-pin
-	// alone pins on first use without prompting (automatic mode); with
-	// --interactive the console handler decides.
-	if (interactiveMode || autoPin) && toolID != "" {
-		pinningManager, err := createPinningManager()
-		if err != nil {
-			return VerificationResult{}, fmt.Errorf("failed to create pinning manager: %w", err)
-		}
-		defer pinningManager.Close()
-
-		// Get developer info
-		developerInfo, err := discoveryClient.GetDeveloperInfo(ctx, domain)
-		if err != nil {
-			developerInfo = map[string]string{
-				"developer_name": "Unknown",
-				"schema_version": "1.0",
-			}
-		}
-
-		// Verify with interactive pinning
-		pinned, err := pinningManager.VerifyWithInteractivePinning(toolID, domain, publicKeyPEM, developerInfo["developer_name"])
-		if err != nil {
-			return VerificationResult{}, fmt.Errorf("interactive pinning failed: %w", err)
-		}
-
-		if !pinned {
-			return VerificationResult{
-				Valid:              false,
-				VerificationMethod: "discovery_interactive",
-				Error:              "key not accepted by user",
-			}, nil
-		}
-	}
-
-	// Canonicalize and hash schema
-	core := core.NewSchemaPinCore()
-	schemaHash, err := core.CanonicalizeAndHash(schema)
-	if err != nil {
-		return VerificationResult{}, fmt.Errorf("failed to canonicalize schema: %w", err)
-	}
-
-	// Verify signature
-	sigManager := crypto.NewSignatureManager()
-	isValid := sigManager.VerifySchemaSignature(schemaHash, signature, publicKey)
-
-	fingerprint, err := keyManager.CalculateKeyFingerprint(publicKey)
-	if err != nil {
-		fingerprint = "unknown"
-	}
-
-	// Get developer info for result
-	developerInfo, err := discoveryClient.GetDeveloperInfo(ctx, domain)
+	developerInfo, err := discoveryClient.GetDeveloperInfo(ctx, normalizedDomain)
 	if err != nil {
 		developerInfo = map[string]string{
 			"developer_name": "Unknown",
@@ -411,19 +382,158 @@ func verifyWithDiscovery(schema map[string]interface{}, signature string) (Verif
 		}
 	}
 
+	return verifyDiscoveredKey(schema, signature, normalizedDomain, publicKeyPEM, developerInfo)
+}
+
+// verifyDiscoveredKey verifies the signature with a discovered, non-revoked
+// key and then applies key pinning. The order matters: nothing is pinned (and
+// the user is never prompted) for a key that did not sign the schema, and the
+// pin store is consulted whenever it holds a pin that applies, whether or not
+// --interactive / --auto-pin was given.
+func verifyDiscoveredKey(schema map[string]interface{}, signature, normalizedDomain, publicKeyPEM string, developerInfo map[string]string) (VerificationResult, error) {
+	keyManager := crypto.NewKeyManager()
+	publicKey, err := keyManager.LoadPublicKeyPEM(publicKeyPEM)
+	if err != nil {
+		return VerificationResult{}, fmt.Errorf("failed to load discovered public key: %w", err)
+	}
+	fingerprint, err := keyManager.CalculateKeyFingerprint(publicKey)
+	if err != nil {
+		return VerificationResult{}, fmt.Errorf("failed to fingerprint discovered public key: %w", err)
+	}
+
 	result := VerificationResult{
-		Valid:              isValid,
-		VerificationMethod: "discovery",
+		VerificationMethod: getVerificationMethod(),
 		KeyFingerprint:     fingerprint,
-		KeySource:          fmt.Sprintf("https://%s/.well-known/schemapin.json", domain),
+		KeySource:          fmt.Sprintf("https://%s/.well-known/schemapin.json", normalizedDomain),
 		DeveloperInfo:      developerInfo,
 	}
 
-	if interactiveMode {
-		result.VerificationMethod = "discovery_interactive"
+	// Canonicalize, hash and verify before touching the pin store
+	schemaHash, err := core.NewSchemaPinCore().CanonicalizeAndHash(schema)
+	if err != nil {
+		return VerificationResult{}, fmt.Errorf("failed to canonicalize schema: %w", err)
+	}
+	if !crypto.NewSignatureManager().VerifySchemaSignature(schemaHash, signature, publicKey) {
+		result.Error = "signature verification failed"
+		return result, nil
 	}
 
+	wantPinning := (interactiveMode || autoPin) && toolID != ""
+	if !wantPinning && !pinStoreExists() {
+		result.Valid = true
+		return result, nil
+	}
+
+	pinningManager, err := createPinningManager()
+	if err != nil {
+		return VerificationResult{}, fmt.Errorf("failed to create pinning manager: %w", err)
+	}
+	defer pinningManager.Close()
+
+	pinnedBefore, err := checkPinStore(pinningManager, toolID, normalizedDomain, fingerprint)
+	if err != nil {
+		result.Error = err.Error()
+		return result, nil
+	}
+
+	if wantPinning {
+		// Revocation was already established for exactly this key above; the
+		// pinning flow must not re-fetch and decide on a different document.
+		pinningManager.SetRevocationChecker(func(pem, _ string) (bool, error) {
+			if pem != publicKeyPEM {
+				return false, fmt.Errorf("revocation status unknown for an unverified key")
+			}
+			return true, nil
+		})
+		accepted, err := pinningManager.VerifyWithInteractivePinning(toolID, normalizedDomain, publicKeyPEM, developerInfo["developer_name"])
+		if err != nil {
+			return VerificationResult{}, fmt.Errorf("interactive pinning failed: %w", err)
+		}
+		if !accepted {
+			result.Error = "key not accepted (rejected by user or domain policy)"
+			return result, nil
+		}
+		result.Pinned = pinningManager.IsKeyPinnedForDomain(toolID, normalizedDomain)
+		result.FirstUse = !pinnedBefore
+	} else {
+		result.Pinned = pinnedBefore
+	}
+
+	result.Valid = true
 	return result, nil
+}
+
+// resolvedPinningDB returns the pin database path the CLI would open.
+func resolvedPinningDB() (string, error) {
+	if pinningDB != "" {
+		return pinningDB, nil
+	}
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(homeDir, ".schemapin", "pinned_keys.db"), nil
+}
+
+// pinStoreExists reports whether a pin database is already present, so that a
+// plain verification consults it without creating one as a side effect.
+func pinStoreExists() bool {
+	path, err := resolvedPinningDB()
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// checkPinStore compares the discovered key with the pins already recorded.
+// With a tool id the pin for (tool id, domain) must match; without one, every
+// pin recorded for the domain is considered and at least one must match. It
+// returns whether a matching pin exists, and an error on a mismatch.
+func checkPinStore(pm *pinning.KeyPinning, tool, normalizedDomain, fingerprint string) (bool, error) {
+	keyManager := crypto.NewKeyManager()
+	matches := func(pem string) bool {
+		pinned, err := keyManager.CalculateKeyFingerprintFromPEM(pem)
+		return err == nil && pinned == fingerprint
+	}
+	mismatch := fmt.Errorf("key pin mismatch: the key served by %s differs from the pinned key", normalizedDomain)
+
+	if tool != "" {
+		pinnedPEM, err := pm.GetPinnedKeyForDomain(tool, normalizedDomain)
+		if err != nil {
+			return false, fmt.Errorf("failed to read pin store: %w", err)
+		}
+		if pinnedPEM == "" {
+			return false, nil
+		}
+		if !matches(pinnedPEM) && !interactiveMode {
+			return false, mismatch
+		}
+		return matches(pinnedPEM), nil
+	}
+
+	exported, err := pm.ExportPinnedKeys()
+	if err != nil {
+		return false, fmt.Errorf("failed to read pin store: %w", err)
+	}
+	var pins []pinning.PinnedKeyInfo
+	if err := json.Unmarshal([]byte(exported), &pins); err != nil {
+		return false, fmt.Errorf("failed to read pin store: %w", err)
+	}
+	seen := false
+	for _, pin := range pins {
+		if strings.ToLower(pin.Domain) != normalizedDomain {
+			continue
+		}
+		seen = true
+		if matches(pin.PublicKeyPEM) {
+			return true, nil
+		}
+	}
+	if seen {
+		return false, mismatch
+	}
+	return false, nil
 }
 
 func createPinningManager() (*pinning.KeyPinning, error) {

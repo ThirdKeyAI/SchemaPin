@@ -14,6 +14,12 @@ import os
 import pytest
 
 from schemapin.core import CanonicalizationError, SchemaPinCore
+from schemapin.crypto import KeyManager, SignatureManager
+from schemapin.verification import ErrorCode
+
+FIXTURES = os.path.join(
+    os.path.dirname(__file__), "..", "..", "tests", "cross-language"
+)
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 CORPUS = os.path.join(ROOT, "tests", "cross-language", "canonicalization")
@@ -147,8 +153,37 @@ def test_skill_fixture_legacy_v13_verifies(skill_expected):
     root_hash, manifest = SkillSigner.canonicalize_skill_v1(skill_dir)
     assert f"sha256:{root_hash.hex()}" == skill_expected["legacy_v13"]["skill_hash"]
     assert manifest == skill_expected["legacy_v13"]["file_manifest"]
-    result = SkillSigner.verify_skill_offline(
+    # Legacy signatures are rejected unless the caller opts in.
+    rejected = SkillSigner.verify_skill_offline(
         skill_dir, skill_expected["discovery"], domain=skill_expected["domain"]
+    )
+    assert rejected.valid is False
+    assert rejected.error_code == ErrorCode.SIGNATURE_INVALID
+    assert "allow_legacy_signatures" in (rejected.error_message or "")
+    result = SkillSigner.verify_skill_offline(
+        skill_dir,
+        skill_expected["discovery"],
+        domain=skill_expected["domain"],
+        allow_legacy_signatures=True,
     )
     assert result.valid is True, result
     assert "legacy_signature_format" in result.warnings
+
+
+def test_compressed_point_key_has_the_same_fingerprint():
+    """A compressed-point SPKI must fingerprint as its uncompressed form."""
+    with open(
+        os.path.join(FIXTURES, "signatures", "compressed-key.json"), encoding="utf-8"
+    ) as f:
+        vec = json.load(f)
+    for pem in (vec["public_key_pem_compressed"], vec["public_key_pem_uncompressed"]):
+        assert KeyManager.calculate_key_fingerprint_from_pem(pem) == vec["fingerprint"]
+    assert vec["fingerprint"] != "sha256:" + vec["compressed_spki_sha256"]
+
+    with open(
+        os.path.join(FIXTURES, "signatures", "schema-signature.json"), encoding="utf-8"
+    ) as f:
+        sig_vec = json.load(f)
+    key = KeyManager.load_public_key_pem(vec["public_key_pem_compressed"])
+    digest = SchemaPinCore.canonicalize_and_hash(sig_vec["schema"])
+    assert SignatureManager.verify_schema_signature(digest, sig_vec["signature"], key)

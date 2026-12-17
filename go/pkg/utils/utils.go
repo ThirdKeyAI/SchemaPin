@@ -259,8 +259,22 @@ func (s *SchemaVerificationWorkflow) VerifySchema(ctx context.Context, schema ma
 	return result, nil
 }
 
-// PinKeyForTool manually pins a key for a specific tool
+// PinKeyForTool manually pins the discovered key for a specific tool. It is
+// insert-only: when a different key is already pinned it fails with
+// pinning.ErrKeyAlreadyPinned and the existing pin is kept. Use
+// ReplacePinnedKeyForTool to accept a key change deliberately.
 func (s *SchemaVerificationWorkflow) PinKeyForTool(ctx context.Context, toolID, domain, developerName string) error {
+	return s.pinKeyForTool(ctx, toolID, domain, developerName, false)
+}
+
+// ReplacePinnedKeyForTool pins the discovered key for a tool, overwriting any
+// key pinned before. Only call it after an explicit decision to accept a key
+// change.
+func (s *SchemaVerificationWorkflow) ReplacePinnedKeyForTool(ctx context.Context, toolID, domain, developerName string) error {
+	return s.pinKeyForTool(ctx, toolID, domain, developerName, true)
+}
+
+func (s *SchemaVerificationWorkflow) pinKeyForTool(ctx context.Context, toolID, domain, developerName string, replace bool) error {
 	publicKeyPEM, err := s.discovery.GetPublicKeyPEM(ctx, domain)
 	if err != nil {
 		return fmt.Errorf("failed to discover public key: %w", err)
@@ -277,7 +291,11 @@ func (s *SchemaVerificationWorkflow) PinKeyForTool(ctx context.Context, toolID, 
 	}
 
 	// Pin the key
-	if err := s.pinning.PinKey(toolID, publicKeyPEM, domain, developerName); err != nil {
+	store := s.pinning.PinKey
+	if replace {
+		store = s.pinning.ReplacePinnedKey
+	}
+	if err := store(toolID, publicKeyPEM, domain, developerName); err != nil {
 		return fmt.Errorf("failed to pin key: %w", err)
 	}
 

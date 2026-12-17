@@ -197,6 +197,9 @@ func (p *PublicKeyDiscovery) ValidateKeyNotRevoked(ctx context.Context, publicKe
 		return false, nil
 	}
 	if wellKnown.RevocationEndpoint != "" {
+		if err := domain.ValidateRevocationEndpoint(wellKnown.RevocationEndpoint, domainName); err != nil {
+			return false, fmt.Errorf("revocation_endpoint rejected (fail-closed): %w", err)
+		}
 		doc, err := revocation.FetchRevocationDocumentWithClient(ctx, p.client, wellKnown.RevocationEndpoint)
 		if err != nil {
 			return false, fmt.Errorf("revocation status unavailable (fail-closed): %w", err)

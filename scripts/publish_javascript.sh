@@ -165,23 +165,24 @@ publish_to_npm() {
         log_info "Using registry: $registry"
     fi
     
-    # Build npm publish command
-    local cmd="npm publish"
+    # Build npm publish command as an argument array (no eval: the tag and
+    # registry values are passed through as single arguments).
+    local cmd=(npm publish)
     
     if [ -n "$tag" ]; then
-        cmd="$cmd --tag $tag"
+        cmd+=(--tag "$tag")
     fi
     
     if [ -n "$registry" ]; then
-        cmd="$cmd --registry $registry"
+        cmd+=(--registry "$registry")
     fi
     
     # Add access public for scoped packages
-    cmd="$cmd --access public"
+    cmd+=(--access public)
     
-    log_info "Running: $cmd"
+    log_info "Running: ${cmd[*]}"
     
-    if eval "$cmd"; then
+    if "${cmd[@]}"; then
         log_success "Successfully published to npm!"
         if [ -n "$registry" ] && [[ "$registry" == *"test"* ]]; then
             log_info "Check your package at: https://www.npmjs.com/package/$package_name"

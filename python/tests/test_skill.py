@@ -1,6 +1,7 @@
 """Tests for skill folder signing and verification."""
 
 import json
+import os
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Dict, Tuple
@@ -948,9 +949,118 @@ class TestSignedSignatureDocument:
         priv_pem, pub_pem = _make_keypair()
         skill = _create_skill_dir(tmp_path / "skill", {"SKILL.md": "# hi", "sub/x.txt": "x"})
         _sign_legacy_v13(skill, priv_pem, "example.com")
-        r = SkillSigner.verify_skill_offline(skill, _discovery(pub_pem), domain="example.com")
+        r = SkillSigner.verify_skill_offline(
+            skill, _discovery(pub_pem), domain="example.com", allow_legacy_signatures=True
+        )
         assert r.valid is True
         assert "legacy_signature_format" in r.warnings
+
+    def test_legacy_v13_document_is_rejected_by_default(self, tmp_path: Path) -> None:
+        priv_pem, pub_pem = _make_keypair()
+        skill = _create_skill_dir(tmp_path / "skill", {"SKILL.md": "# hi"})
+        _sign_legacy_v13(skill, priv_pem, "example.com")
+        disc = _discovery(pub_pem)
+        for r in (
+            SkillSigner.verify_skill_offline(skill, disc, domain="example.com"),
+            SkillSigner.verify_skill_offline_with_dns(skill, disc, domain="example.com"),
+        ):
+            assert r.valid is False
+            assert r.error_code == ErrorCode.SIGNATURE_INVALID
+            assert "allow_legacy_signatures" in (r.error_message or "")
+            assert 'schemapin_version "1.3"' in (r.error_message or "")
+
+    def test_legacy_walk_enforces_caps(self, tmp_path: Path, monkeypatch) -> None:
+        import schemapin.skill as skill_mod
+
+        skill = _create_skill_dir(
+            tmp_path / "skill", {"a.txt": "aaaa", "b.txt": "bbbb", "c.txt": "cccc"}
+        )
+        monkeypatch.setattr(skill_mod, "MAX_SKILL_FILES", 2)
+        with pytest.raises(SkillCanonicalizationError, match="files"):
+            SkillSigner.canonicalize_skill_v1(skill)
+        monkeypatch.setattr(skill_mod, "MAX_SKILL_FILES", 10_000)
+        monkeypatch.setattr(skill_mod, "MAX_SKILL_TOTAL_BYTES", 10)
+        with pytest.raises(SkillCanonicalizationError, match="bytes"):
+            SkillSigner.canonicalize_skill_v1(skill)
+
+    def test_size_cap_is_checked_before_reading(self, tmp_path: Path, monkeypatch) -> None:
+        import builtins
+
+        import schemapin.skill as skill_mod
+
+        skill = _create_skill_dir(tmp_path / "skill", {"big.bin": "x" * 64})
+        monkeypatch.setattr(skill_mod, "MAX_SKILL_TOTAL_BYTES", 16)
+        real_open = builtins.open
+
+        def guarded_open(path, *args, **kwargs):
+            assert not str(path).endswith("big.bin"), "oversized file was opened"
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", guarded_open)
+        with pytest.raises(SkillCanonicalizationError, match="bytes"):
+            SkillSigner.canonicalize_skill(skill)
+
+    def test_read_is_bounded_when_file_grows_after_stat(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        import schemapin.skill as skill_mod
+
+        skill = _create_skill_dir(tmp_path / "skill", {"grow.bin": "x" * 64})
+        monkeypatch.setattr(skill_mod, "MAX_SKILL_TOTAL_BYTES", 16)
+
+        class FakeStat:
+            st_size = 1
+
+        monkeypatch.setattr(Path, "lstat", lambda self: FakeStat())
+        with pytest.raises(SkillCanonicalizationError, match="bytes"):
+            skill_mod._read_capped(skill / "grow.bin", 0, 0)
+
+    def test_oversized_signature_file_is_rejected(self, tmp_path: Path, monkeypatch) -> None:
+        import schemapin.skill as skill_mod
+
+        priv_pem, pub_pem = _make_keypair()
+        skill = _create_skill_dir(tmp_path / "skill", {"SKILL.md": "# hi"})
+        SkillSigner.sign_skill(skill, priv_pem, "example.com")
+        monkeypatch.setattr(skill_mod, "MAX_SIGNATURE_FILE_BYTES", 32)
+        with pytest.raises(ValueError, match="exceeds"):
+            SkillSigner.load_signature(skill)
+        r = SkillSigner.verify_skill_offline(skill, _discovery(pub_pem))
+        assert r.valid is False and r.error_code == ErrorCode.SIGNATURE_INVALID
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory modes")
+    def test_unreadable_directory_aborts_hashing(self, tmp_path: Path) -> None:
+        priv_pem, pub_pem = _make_keypair()
+        skill = _create_skill_dir(
+            tmp_path / "skill", {"SKILL.md": "# hi", "hidden/payload.sh": "rm -rf /"}
+        )
+        hidden = skill / "hidden"
+        hidden.chmod(0o000)
+        try:
+            with pytest.raises(SkillCanonicalizationError, match="cannot read directory"):
+                SkillSigner.canonicalize_skill(skill)
+            with pytest.raises(SkillCanonicalizationError, match="cannot read directory"):
+                SkillSigner.canonicalize_skill_v1(skill)
+        finally:
+            hidden.chmod(0o755)
+
+    def test_version_with_trailing_newline_is_rejected(self, tmp_path: Path) -> None:
+        priv_pem, pub_pem = _make_keypair()
+        skill = _create_skill_dir(tmp_path / "skill", {"SKILL.md": "# hi"})
+        sig = SkillSigner.sign_skill(skill, priv_pem, "example.com")
+        sig["schemapin_version"] = "1.4\n"
+        r = SkillSigner.verify_skill_offline(skill, _discovery(pub_pem), signature_data=sig)
+        assert r.valid is False and r.error_code == ErrorCode.SIGNATURE_INVALID
+        assert "unsupported schemapin_version" in (r.error_message or "")
+
+    def test_non_string_public_key_pem_is_a_structured_failure(self, tmp_path: Path) -> None:
+        priv_pem, _ = _make_keypair()
+        skill = _create_skill_dir(tmp_path / "skill", {"SKILL.md": "# hi"})
+        SkillSigner.sign_skill(skill, priv_pem, "example.com")
+        for bad in (12345, ["-----BEGIN PUBLIC KEY-----"], {"a": 1}, True, None):
+            r = SkillSigner.verify_skill_offline(
+                skill, {"schema_version": "1.4", "public_key_pem": bad}
+            )
+            assert r.valid is False and r.error_code == ErrorCode.DISCOVERY_INVALID
 
     def test_legacy_signature_cannot_be_upgraded_to_v14(self, tmp_path: Path) -> None:
         priv_pem, pub_pem = _make_keypair()

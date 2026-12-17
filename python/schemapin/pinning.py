@@ -401,7 +401,15 @@ class KeyPinning:
         if domain_policy == PinningPolicy.NEVER_TRUST:
             return False
         elif domain_policy == PinningPolicy.ALWAYS_TRUST:
-            return self.pin_key(tool_id, public_key_pem, domain, developer_name)
+            # ALWAYS_TRUST only skips the first-use prompt. A key that differs
+            # from the pinned one is still a mismatch and is never overwritten.
+            trusted_key = self.get_pinned_key(tool_id, domain)
+            if not trusted_key:
+                return self.pin_key(tool_id, public_key_pem, domain, developer_name)
+            if trusted_key == public_key_pem:
+                self.update_last_verified(tool_id, domain)
+                return True
+            return False
 
         # Check if key is already pinned for this tool at this domain
         existing_key = self.get_pinned_key(tool_id, domain)

@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from schemapin.core import SchemaPinCore
 from schemapin.crypto import KeyManager
 from schemapin.skill import SkillSigner
 from schemapin.utils import SchemaSigningWorkflow
@@ -26,7 +27,8 @@ def load_schema(schema_path: Path) -> Dict[str, Any]:
     """Load and validate JSON schema from file."""
     try:
         schema_data = schema_path.read_text()
-        schema = json.loads(schema_data)
+        # Strict parse: duplicate keys would make the signed schema ambiguous.
+        schema = SchemaPinCore.parse_schema_json(schema_data)
 
         # Basic validation - ensure it's a dictionary
         if not isinstance(schema, dict):
@@ -242,7 +244,7 @@ Examples:
         # Load additional metadata
         additional_metadata = {}
         if args.metadata:
-            additional_metadata = json.loads(args.metadata.read_text())
+            additional_metadata = SchemaPinCore.parse_schema_json(args.metadata.read_text())
 
         # Build metadata
         metadata = {}
@@ -262,7 +264,7 @@ Examples:
         if args.stdin:
             # Process stdin
             schema_data = sys.stdin.read()
-            schema = json.loads(schema_data)
+            schema = SchemaPinCore.parse_schema_json(schema_data)
 
             if not args.no_validate and not validate_schema_format(schema):
                 raise ValueError("Schema format validation failed for stdin input")

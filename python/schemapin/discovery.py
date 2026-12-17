@@ -8,7 +8,7 @@ no redirects, capped bodies, timeouts. Domains are validated with
 from typing import Any, Dict, List, Optional
 
 from .crypto import KeyManager
-from .domain import InvalidDomainError, validate_domain
+from .domain import InvalidDomainError, validate_domain, validate_revocation_endpoint
 from .revocation import (
     RevocationFetchError,
     check_revocation,
@@ -167,7 +167,12 @@ class PublicKeyDiscovery:
         if cls.check_key_revocation(public_key_pem, well_known.get('revoked_keys', [])):
             return False
         endpoint = well_known.get('revocation_endpoint')
-        if endpoint:
+        if endpoint is not None and endpoint != "":
+            try:
+                validate_revocation_endpoint(endpoint, domain)
+            except InvalidDomainError:
+                # Off-domain or malformed endpoint: never fetched, never trusted.
+                return False
             try:
                 doc = fetch_revocation_document(endpoint, timeout=timeout)
             except RevocationFetchError:

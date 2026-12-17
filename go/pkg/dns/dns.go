@@ -150,8 +150,14 @@ func TxtRecordName(domain string) string {
 //   - (nil, err)    -- DNS resolution error or the record is malformed
 //
 // Multi-chunk TXT records are concatenated per RFC 1464 (in emit order).
-// When multiple TXT records exist at the same name, the first one whose
-// joined value contains "v=schemapin1" is selected.
+// When multiple TXT records exist at the same name, the first one that
+// ParseTxtRecord accepts is selected.
+//
+// A (nil, nil) return means the cross-check DID NOT RUN, not that it
+// passed: an attacker who can suppress or strip the TXT answer gets the
+// same result. Callers that require DNS anchoring MUST treat a nil record
+// as a verification failure. Nothing in this module or in the resolvers
+// calls FetchDnsTxt implicitly.
 func FetchDnsTxt(ctx context.Context, domain string) (*DnsTxtRecord, error) {
 	name := TxtRecordName(domain)
 	resolver := &net.Resolver{}
@@ -167,10 +173,26 @@ func FetchDnsTxt(ctx context.Context, domain string) (*DnsTxtRecord, error) {
 	// Note: net.Resolver.LookupTXT already concatenates multi-chunk strings
 	// within a single TXT RR into one entry, so each element here is the
 	// full record.
+	return selectTxtRecord(records)
+}
+
+// selectTxtRecord returns the first record that ParseTxtRecord accepts.
+//
+// Every record is offered to the parser, so the selection accepts exactly
+// what the parser accepts ("v = schemapin1", "V=schemapin1", ...). When no
+// record parses, the parse error of the first record that mentions
+// "schemapin" is returned (a malformed SchemaPin record is an error, not
+// an absent one); unrelated TXT records are ignored.
+func selectTxtRecord(records []string) (*DnsTxtRecord, error) {
+	var firstErr error
 	for _, rec := range records {
-		if strings.Contains(rec, "v=schemapin1") {
-			return ParseTxtRecord(rec)
+		parsed, err := ParseTxtRecord(rec)
+		if err == nil {
+			return parsed, nil
+		}
+		if firstErr == nil && strings.Contains(strings.ToLower(rec), "schemapin") {
+			firstErr = err
 		}
 	}
-	return nil, nil
+	return nil, firstErr
 }

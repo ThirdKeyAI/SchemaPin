@@ -1,0 +1,13 @@
+# Deployment state and secrets are mounted at run time, never baked into the
+# image by `COPY . .`.
+config.json
+keys/
+logs/
+backups/
+
+# Not needed in the image.
+tests/
+__pycache__/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/

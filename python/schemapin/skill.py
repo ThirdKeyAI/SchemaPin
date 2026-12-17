@@ -22,7 +22,8 @@ Wire formats
   ``skill_name``, ``signer_kid``, ``signed_at`` and ``file_manifest`` are
   therefore all integrity-protected.
 
-``schemapin_version: "1.3"`` (legacy, verify-only):
+``schemapin_version: "1.3"`` (legacy, verify-only, rejected unless the caller
+passes ``allow_legacy_signatures=True``):
 
 * Entries hashed as ``SHA-256(path || content)``, root hash ``SHA-256`` of the
   concatenated hex digests, symlinks silently skipped, and the signature
@@ -61,12 +62,15 @@ SIGNATURE_FILENAME = ".schemapin.sig"
 SCHEMAPIN_VERSION = "1.4"
 #: Alias kept for callers that imported the v1.4 constant explicitly.
 SCHEMAPIN_VERSION_V1_4 = "1.4"
-#: Legacy root-hash-only format; accepted on verification, never written.
+#: Legacy root-hash-only format; never written, and verified only when the
+#: caller passes ``allow_legacy_signatures=True``.
 SCHEMAPIN_VERSION_LEGACY = "1.3"
 
 #: Caps enforced by :meth:`SkillSigner.canonicalize_skill`.
 MAX_SKILL_FILES = 10_000
 MAX_SKILL_TOTAL_BYTES = 256 * 1024 * 1024
+#: Largest ``.schemapin.sig`` that :meth:`SkillSigner.load_signature` will read.
+MAX_SIGNATURE_FILE_BYTES = 8 * 1024 * 1024
 
 #: Fields covered by a v1.4 signature document, in no particular order
 #: (``schemapin-v1`` canonicalization sorts them).
@@ -135,7 +139,7 @@ def _version_tuple(version: Any) -> Optional[Tuple[int, int]]:
     """Parse ``"major.minor"`` into a tuple, or ``None`` when malformed."""
     if not isinstance(version, str):
         return None
-    m = re.match(r"^(\d+)\.(\d+)$", version)
+    m = re.fullmatch(r"(\d+)\.(\d+)", version, re.ASCII)
     if m is None:
         return None
     return int(m.group(1)), int(m.group(2))
@@ -144,6 +148,40 @@ def _version_tuple(version: Any) -> Optional[Tuple[int, int]]:
 def _is_legacy_version(version: Any) -> bool:
     parsed = _version_tuple(version)
     return parsed is not None and parsed < (1, 4)
+
+
+def _walk_error(err: OSError) -> None:
+    """``os.walk`` error hook: an unreadable directory aborts hashing."""
+    raise SkillCanonicalizationError(
+        f"cannot read directory in skill: {err.filename}: {err.strerror or err}"
+    )
+
+
+def _read_capped(full: Path, file_count: int, total: int) -> bytes:
+    """Read one skill file under the file-count and total-size caps.
+
+    The count is checked before anything is read, the size reported by
+    ``stat`` is checked against the remaining budget before the file is
+    opened, and the read itself is bounded so a file that grows after the
+    ``stat`` still cannot push the total past the cap.
+    """
+    if file_count + 1 > MAX_SKILL_FILES:
+        raise SkillCanonicalizationError(f"skill exceeds {MAX_SKILL_FILES} files")
+    remaining = MAX_SKILL_TOTAL_BYTES - total
+    try:
+        if full.lstat().st_size > remaining:
+            raise SkillCanonicalizationError(
+                f"skill exceeds {MAX_SKILL_TOTAL_BYTES} bytes"
+            )
+        with open(full, "rb") as fh:
+            data = fh.read(remaining + 1)
+    except OSError as e:
+        raise SkillCanonicalizationError(f"cannot read {full}: {e}") from e
+    if len(data) > remaining:
+        raise SkillCanonicalizationError(
+            f"skill exceeds {MAX_SKILL_TOTAL_BYTES} bytes"
+        )
+    return data
 
 
 class SkillSigner:
@@ -187,7 +225,9 @@ class SkillSigner:
         entries: List[Tuple[str, bytes]] = []
         total = 0
 
-        for dirpath, dirnames, filenames in os.walk(skill_path, followlinks=False):
+        for dirpath, dirnames, filenames in os.walk(
+            skill_path, followlinks=False, onerror=_walk_error
+        ):
             current = Path(dirpath)
             for d in dirnames:
                 if (current / d).is_symlink():
@@ -214,16 +254,8 @@ class SkillSigner:
                     raise SkillCanonicalizationError(
                         f"path is not valid UTF-8: {rel_str!r}"
                     ) from e
-                data = full.read_bytes()
+                data = _read_capped(full, len(entries), total)
                 total += len(data)
-                if len(entries) + 1 > MAX_SKILL_FILES:
-                    raise SkillCanonicalizationError(
-                        f"skill exceeds {MAX_SKILL_FILES} files"
-                    )
-                if total > MAX_SKILL_TOTAL_BYTES:
-                    raise SkillCanonicalizationError(
-                        f"skill exceeds {MAX_SKILL_TOTAL_BYTES} bytes"
-                    )
                 h = hashlib.sha256()
                 h.update(b"f")
                 h.update(_be64(len(path_bytes)))
@@ -257,12 +289,15 @@ class SkillSigner:
         Kept only so that pre-1.4 signatures still verify. Per-file digest is
         ``SHA-256(path || content)``, the root hash is ``SHA-256`` of the
         concatenated hex digests, symlinks are skipped and ``.schemapin.sig``
-        is excluded at any depth. Do not use for new signatures.
+        is excluded at any depth. The file-count and total-size caps of the
+        v2 walk apply, and an unreadable directory aborts hashing. Do not use
+        for new signatures.
         """
         skill_path = Path(skill_dir).resolve()
         manifest: Dict[str, str] = {}
+        total = 0
 
-        for dirpath, dirnames, filenames in os.walk(skill_path):
+        for dirpath, dirnames, filenames in os.walk(skill_path, onerror=_walk_error):
             dirnames.sort()
             for fname in sorted(filenames):
                 if fname == SIGNATURE_FILENAME:
@@ -271,7 +306,8 @@ class SkillSigner:
                 if full.is_symlink():
                     continue
                 rel_str = full.relative_to(skill_path).as_posix()
-                file_bytes = full.read_bytes()
+                file_bytes = _read_capped(full, len(manifest), total)
+                total += len(file_bytes)
                 digest = hashlib.sha256(
                     rel_str.encode("utf-8") + file_bytes
                 ).hexdigest()
@@ -322,11 +358,23 @@ class SkillSigner:
 
         Raises:
             FileNotFoundError: If .schemapin.sig does not exist.
-            ValueError: If the file is not a JSON object.
+            ValueError: If the file is larger than
+                :data:`MAX_SIGNATURE_FILE_BYTES`, cannot be read, or is not a
+                JSON object.
         """
         sig_path = Path(skill_dir) / SIGNATURE_FILENAME
-        text = sig_path.read_text(encoding="utf-8")
-        data = json.loads(text)
+        try:
+            with open(sig_path, "rb") as fh:
+                raw = fh.read(MAX_SIGNATURE_FILE_BYTES + 1)
+        except FileNotFoundError:
+            raise
+        except OSError as e:
+            raise ValueError(f"cannot read {SIGNATURE_FILENAME}: {e}") from e
+        if len(raw) > MAX_SIGNATURE_FILE_BYTES:
+            raise ValueError(
+                f"{SIGNATURE_FILENAME} exceeds {MAX_SIGNATURE_FILE_BYTES} bytes"
+            )
+        data = SchemaPinCore.parse_schema_json(raw.decode("utf-8"))
         if not isinstance(data, dict):
             raise ValueError(".schemapin.sig must contain a JSON object")
         return data
@@ -470,8 +518,13 @@ class SkillSigner:
         tool_id: Optional[str] = None,
         domain: Optional[str] = None,
         allow_expired: bool = False,
+        allow_legacy_signatures: bool = False,
     ) -> VerificationResult:
         """Verify a signed skill folder offline.
+
+        Legacy ``schemapin_version: "1.3"`` signatures cover only the root
+        hash and are selected by an unsigned field, so they are rejected with
+        ``SIGNATURE_INVALID`` unless ``allow_legacy_signatures`` is set.
 
         Steps:
           1. Load or accept signature data; check ``canonicalization``
@@ -546,10 +599,35 @@ class SkillSigner:
                 )
             warnings.append("domain_unbound")
 
+        # Legacy signatures are opt-in; decide before touching the directory.
+        version = signature_data.get("schemapin_version")
+        if _version_tuple(version) is None:
+            return VerificationResult(
+                valid=False,
+                domain=domain,
+                error_code=ErrorCode.SIGNATURE_INVALID,
+                error_message=f"unsupported schemapin_version {version!r}",
+            )
+        legacy = _is_legacy_version(version)
+        if legacy and not allow_legacy_signatures:
+            return VerificationResult(
+                valid=False,
+                domain=domain,
+                error_code=ErrorCode.SIGNATURE_INVALID,
+                error_message=(
+                    f'legacy schemapin_version "{version}" skill signatures are not '
+                    "accepted by default; re-sign the skill or set "
+                    "allow_legacy_signatures"
+                ),
+            )
+
         # Step 3: Validate discovery document
-        public_key_pem = discovery.get("public_key_pem")
+        public_key_pem = (
+            discovery.get("public_key_pem") if isinstance(discovery, dict) else None
+        )
         if (
-            not public_key_pem
+            not isinstance(public_key_pem, str)
+            or not public_key_pem
             or "-----BEGIN PUBLIC KEY-----" not in public_key_pem
         ):
             return VerificationResult(
@@ -595,15 +673,6 @@ class SkillSigner:
                 )
 
         # Step 6: Canonicalize and verify
-        version = signature_data.get("schemapin_version")
-        if _version_tuple(version) is None:
-            return VerificationResult(
-                valid=False,
-                domain=domain,
-                error_code=ErrorCode.SIGNATURE_INVALID,
-                error_message=f"unsupported schemapin_version {version!r}",
-            )
-        legacy = _is_legacy_version(version)
         try:
             if legacy:
                 root_hash, _manifest = SkillSigner.canonicalize_skill_v1(skill_path)
@@ -685,6 +754,7 @@ class SkillSigner:
         dns_txt: Optional[DnsTxtRecord] = None,
         domain: Optional[str] = None,
         allow_expired: bool = False,
+        allow_legacy_signatures: bool = False,
     ) -> VerificationResult:
         """Offline verify with an additional DNS TXT cross-check (v1.4).
 
@@ -712,6 +782,7 @@ class SkillSigner:
             tool_id=tool_id,
             domain=domain,
             allow_expired=allow_expired,
+            allow_legacy_signatures=allow_legacy_signatures,
         )
 
     @staticmethod
@@ -723,6 +794,7 @@ class SkillSigner:
         tool_id: Optional[str] = None,
         allow_expired: bool = False,
         allow_unreachable_revocation: bool = False,
+        allow_legacy_signatures: bool = False,
     ) -> VerificationResult:
         """Verify a signed skill folder using a resolver for discovery.
 
@@ -740,6 +812,8 @@ class SkillSigner:
                 failing with ``SIGNATURE_EXPIRED``.
             allow_unreachable_revocation: Treat a revocation fetch failure
                 as "no revocations" instead of failing closed.
+            allow_legacy_signatures: Accept legacy ``"1.3"`` root-hash-only
+                signatures (rejected by default).
 
         Returns:
             VerificationResult.
@@ -811,6 +885,7 @@ class SkillSigner:
             tool_id=tool_id,
             domain=domain,
             allow_expired=allow_expired,
+            allow_legacy_signatures=allow_legacy_signatures,
         )
 
     @staticmethod

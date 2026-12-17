@@ -8,25 +8,25 @@
 //!
 //! ## AllowedDomains convention
 //!
-//! The allow-list semantics mirror AgentPin v0.3 (§4.11 of the AgentPin
-//! technical specification) **exactly**:
+//! The allow-list is a tri-state, mirroring AgentPin v0.4 (§4.11 of the
+//! AgentPin technical specification):
 //!
-//! > **An empty `AllowedDomains` list means *unrestricted* (all domains
-//! > trusted).**
+//! - **`None`** (field absent on the wire) means *unrestricted*: all
+//!   domains are trusted.
+//! - **`Some(list)`** means *restricted to the listed entries*. An empty
+//!   list therefore allows **nothing**.
 //!
-//! This is the opposite of the naïve set-theoretic interpretation (where an
-//! empty set allows nothing) but matches the existing v1.3 behaviour where
-//! an *omitted* `allowed_domains` field allowed all domains. It lets
-//! callers pass `Vec::new()` to mean "no restriction" without inventing a
-//! sentinel.
+//! Keeping "no restriction" and "restricted to nothing" distinct is what
+//! makes [`intersect`] safe: two disjoint allow-lists intersect to
+//! `Some(vec![])`, which denies every domain.
 //!
 //! SchemaPin defines these helpers locally rather than depending on the
 //! AgentPin crate — keeping SchemaPin self-contained for users who only
 //! consume tool-integrity, and avoiding a circular trust-stack dependency.
-//! Callers who *do* link both SDKs can pass the result of
-//! `agentpin::AllowedDomains::intersect(...)` into
-//! [`A2aVerificationContext::trusted_domains`] verbatim — the wire and
-//! in-memory shapes are identical.
+//! Callers who *do* link both SDKs can convert the result of
+//! `agentpin::AllowedDomains::intersect(...)` to `Option<Vec<String>>` and
+//! pass it as [`A2aVerificationContext::trusted_domains`] — the wire shapes
+//! are identical.
 
 use serde::{Deserialize, Serialize};
 
@@ -57,9 +57,11 @@ pub struct A2aVerificationContext {
 
     /// Caller-trusted domains.
     ///
-    /// Uses the AgentPin convention: **an empty `Vec` means *unrestricted***
-    /// (all domains trusted), not "deny-all". See module-level docs.
-    pub trusted_domains: Vec<String>,
+    /// `None` (absent on the wire) means *unrestricted*; `Some(list)`
+    /// restricts verification to the listed entries, so `Some(vec![])`
+    /// allows **nothing**. See module-level docs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted_domains: Option<Vec<String>>,
 }
 
 impl A2aVerificationContext {
@@ -70,7 +72,7 @@ impl A2aVerificationContext {
             caller_agent_id: caller_agent_id.into(),
             delegation_depth: 0,
             originating_domain: String::new(),
-            trusted_domains: Vec::new(),
+            trusted_domains: None,
         }
     }
 }
@@ -84,49 +86,53 @@ impl A2aVerificationContext {
 // (see module-level docs for rationale). Update both projects in lockstep if
 // the convention ever changes.
 
-/// Returns `true` when `list` is an unrestricted allow-list (empty).
-pub fn is_unrestricted(list: &[String]) -> bool {
-    list.is_empty()
+/// Returns `true` when `list` is an unrestricted allow-list (`None`).
+///
+/// `Some(&[])` is **not** unrestricted: it allows nothing.
+pub fn is_unrestricted(list: Option<&[String]>) -> bool {
+    list.is_none()
 }
 
 /// Returns `true` when `domain` is permitted under `list`.
 ///
-/// An empty `list` allows everything. A non-empty `list` allows the domain
-/// when it exactly matches an entry OR matches one of the entry's wildcard
-/// patterns. Pattern matching follows AgentPin spec §5.5: a leading `*.`
-/// matches any subdomain (e.g. `*.client.com` matches `api.client.com`
-/// but not `client.com` itself).
-pub fn allows(list: &[String], domain: &str) -> bool {
-    if is_unrestricted(list) {
-        return true;
+/// `None` allows everything. `Some(list)` allows the domain when it exactly
+/// matches an entry OR matches one of the entry's wildcard patterns; an
+/// empty list allows nothing. Pattern matching follows AgentPin spec §5.5:
+/// a leading `*.` matches any subdomain (e.g. `*.client.com` matches
+/// `api.client.com` but not `client.com` itself).
+pub fn allows(list: Option<&[String]>, domain: &str) -> bool {
+    match list {
+        None => true,
+        Some(list) => list.iter().any(|pattern| pattern_matches(pattern, domain)),
     }
-    list.iter().any(|pattern| pattern_matches(pattern, domain))
 }
 
-/// Intersection of two allow-lists, honouring the `empty = unrestricted`
-/// convention.
+/// Intersection of two allow-lists.
 ///
 /// - `unrestricted ∩ X = X`
 /// - `X ∩ unrestricted = X`
-/// - Otherwise: literal set intersection of `lhs` and `rhs` (string equality;
-///   no wildcard expansion). Preserves the order of `lhs`.
+/// - Otherwise: every entry of either side that the other side allows
+///   (pattern-aware, so `*.a.com ∩ api.a.com = api.a.com`), entries of `lhs`
+///   first, without duplicates.
 ///
-/// An intersection that yields an empty `Vec` from two non-empty inputs is
-/// *re-interpreted as unrestricted* under the same convention. This is the
-/// AgentPin spec §4.11.4 edge case — callers needing to distinguish
-/// "intentionally restricted to nothing" from "no restriction" must track
-/// that distinction outside the allow-list value.
-pub fn intersect(lhs: &[String], rhs: &[String]) -> Vec<String> {
-    if is_unrestricted(lhs) {
-        return rhs.to_vec();
+/// Two restricted lists with no overlap intersect to `Some(vec![])`, which
+/// allows nothing. It is never re-interpreted as unrestricted.
+pub fn intersect(lhs: Option<&[String]>, rhs: Option<&[String]>) -> Option<Vec<String>> {
+    let (a, b) = match (lhs, rhs) {
+        (None, x) | (x, None) => return x.map(<[String]>::to_vec),
+        (Some(a), Some(b)) => (a, b),
+    };
+    let mut out: Vec<String> = Vec::new();
+    let narrowed = a
+        .iter()
+        .filter(|d| allows(rhs, d))
+        .chain(b.iter().filter(|d| allows(lhs, d)));
+    for d in narrowed {
+        if !out.contains(d) {
+            out.push(d.clone());
+        }
     }
-    if is_unrestricted(rhs) {
-        return lhs.to_vec();
-    }
-    lhs.iter()
-        .filter(|d| rhs.iter().any(|r| r == *d))
-        .cloned()
-        .collect()
+    Some(out)
 }
 
 /// Wildcard-aware domain pattern matcher.
@@ -150,56 +156,91 @@ fn pattern_matches(pattern: &str, domain: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn list(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
     #[test]
     fn unrestricted_helpers_round_trip() {
-        let ad: Vec<String> = Vec::new();
-        assert!(is_unrestricted(&ad));
-        assert!(allows(&ad, "anything.example.com"));
-        assert!(allows(&ad, "literally-anything"));
+        assert!(is_unrestricted(None));
+        assert!(allows(None, "anything.example.com"));
+        assert!(allows(None, "literally-anything"));
+    }
+
+    #[test]
+    fn empty_list_allows_nothing() {
+        let empty: Vec<String> = Vec::new();
+        assert!(!is_unrestricted(Some(&empty)));
+        assert!(!allows(Some(&empty), "example.com"));
     }
 
     #[test]
     fn restricted_allows_only_listed_domains() {
-        let ad: Vec<String> = vec!["api.client.com".to_string(), "*.partner.com".to_string()];
-        assert!(allows(&ad, "api.client.com"));
-        assert!(allows(&ad, "tools.partner.com"));
-        assert!(allows(&ad, "deep.nested.partner.com"));
-        assert!(!allows(&ad, "partner.com")); // *.partner.com does not match bare partner.com
-        assert!(!allows(&ad, "evil.example.com"));
+        let ad = list(&["api.client.com", "*.partner.com"]);
+        let ad = Some(ad.as_slice());
+        assert!(allows(ad, "api.client.com"));
+        assert!(allows(ad, "tools.partner.com"));
+        assert!(allows(ad, "deep.nested.partner.com"));
+        assert!(!allows(ad, "partner.com")); // *.partner.com does not match bare partner.com
+        assert!(!allows(ad, "evil.example.com"));
     }
 
     #[test]
     fn intersect_with_unrestricted_returns_other() {
-        let unrestricted: Vec<String> = Vec::new();
-        let restricted = vec!["a.com".to_string(), "b.com".to_string()];
-        assert_eq!(intersect(&unrestricted, &restricted), restricted);
-        assert_eq!(intersect(&restricted, &unrestricted), restricted);
+        let restricted = list(&["a.com", "b.com"]);
+        assert_eq!(intersect(None, Some(&restricted)), Some(restricted.clone()));
+        assert_eq!(intersect(Some(&restricted), None), Some(restricted.clone()));
+        assert_eq!(intersect(None, None), None);
     }
 
     #[test]
     fn intersect_returns_overlap() {
-        let lhs = vec![
-            "a.com".to_string(),
-            "b.com".to_string(),
-            "c.com".to_string(),
-        ];
-        let rhs = vec![
-            "b.com".to_string(),
-            "c.com".to_string(),
-            "d.com".to_string(),
-        ];
+        let lhs = list(&["a.com", "b.com", "c.com"]);
+        let rhs = list(&["b.com", "c.com", "d.com"]);
         assert_eq!(
-            intersect(&lhs, &rhs),
-            vec!["b.com".to_string(), "c.com".to_string()]
+            intersect(Some(&lhs), Some(&rhs)),
+            Some(list(&["b.com", "c.com"]))
         );
     }
 
     #[test]
-    fn intersect_empty_overlap_is_treated_as_unrestricted() {
-        let lhs = vec!["a.com".to_string()];
-        let rhs = vec!["b.com".to_string()];
-        let result = intersect(&lhs, &rhs);
-        assert!(is_unrestricted(&result));
+    fn intersect_disjoint_lists_allows_nothing() {
+        let lhs = list(&["a.com"]);
+        let rhs = list(&["b.com"]);
+        let result = intersect(Some(&lhs), Some(&rhs));
+        assert_eq!(result, Some(Vec::new()));
+        assert!(!is_unrestricted(result.as_deref()));
+        assert!(!allows(result.as_deref(), "a.com"));
+        assert!(!allows(result.as_deref(), "b.com"));
+        assert!(!allows(result.as_deref(), "anything.example"));
+    }
+
+    #[test]
+    fn intersect_is_wildcard_aware() {
+        let wild = list(&["*.a.com"]);
+        let literal = list(&["api.a.com", "other.com"]);
+        let expected = Some(list(&["api.a.com"]));
+        assert_eq!(intersect(Some(&wild), Some(&literal)), expected);
+        assert_eq!(intersect(Some(&literal), Some(&wild)), expected);
+        let narrower = list(&["*.b.a.com"]);
+        assert_eq!(
+            intersect(Some(&wild), Some(&narrower)),
+            Some(list(&["*.b.a.com"]))
+        );
+    }
+
+    #[test]
+    fn context_wire_form_distinguishes_absent_from_empty() {
+        let absent: A2aVerificationContext = serde_json::from_str(
+            r#"{"caller_agent_id":"a","delegation_depth":0,"originating_domain":""}"#,
+        )
+        .unwrap();
+        assert_eq!(absent.trusted_domains, None);
+        let empty: A2aVerificationContext = serde_json::from_str(
+            r#"{"caller_agent_id":"a","delegation_depth":0,"originating_domain":"","trusted_domains":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(empty.trusted_domains, Some(Vec::new()));
     }
 
     #[test]

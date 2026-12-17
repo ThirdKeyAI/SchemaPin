@@ -28,14 +28,16 @@ import {
 // ─────────────────────────────────────────────────────────────────────
 
 describe('AllowedDomains helpers', () => {
-    it('empty is unrestricted', () => {
-        assert.equal(a2aIsUnrestricted([]), true);
+    it('null / undefined is unrestricted, an empty list is not', () => {
         assert.equal(a2aIsUnrestricted(null), true);
         assert.equal(a2aIsUnrestricted(undefined), true);
+        assert.equal(a2aIsUnrestricted([]), false);
     });
 
-    it('unrestricted allows anything', () => {
-        assert.equal(a2aAllows([], 'literally-anything'), true);
+    it('unrestricted allows anything, an empty list allows nothing', () => {
+        assert.equal(a2aAllows(null, 'literally-anything'), true);
+        assert.equal(a2aAllows(undefined, 'literally-anything'), true);
+        assert.equal(a2aAllows([], 'example.com'), false);
     });
 
     it('restricted filters', () => {
@@ -47,8 +49,9 @@ describe('AllowedDomains helpers', () => {
     });
 
     it('intersect with unrestricted returns other', () => {
-        assert.deepEqual(a2aIntersect([], ['a.com', 'b.com']), ['a.com', 'b.com']);
-        assert.deepEqual(a2aIntersect(['a.com', 'b.com'], []), ['a.com', 'b.com']);
+        assert.deepEqual(a2aIntersect(null, ['a.com', 'b.com']), ['a.com', 'b.com']);
+        assert.deepEqual(a2aIntersect(['a.com', 'b.com'], undefined), ['a.com', 'b.com']);
+        assert.equal(a2aIntersect(null, undefined), null);
     });
 
     it('intersect returns overlap', () => {
@@ -58,10 +61,19 @@ describe('AllowedDomains helpers', () => {
         );
     });
 
-    it('intersect empty overlap is unrestricted per spec', () => {
+    it('intersect of disjoint lists allows nothing', () => {
         const result = a2aIntersect(['a.com'], ['b.com']);
         assert.deepEqual(result, []);
-        assert.equal(a2aIsUnrestricted(result), true);
+        assert.equal(a2aIsUnrestricted(result), false);
+        assert.equal(a2aAllows(result, 'a.com'), false);
+        assert.equal(a2aAllows(result, 'b.com'), false);
+        assert.equal(a2aAllows(result, 'anything.example'), false);
+    });
+
+    it('intersect is wildcard aware', () => {
+        assert.deepEqual(a2aIntersect(['*.a.com'], ['api.a.com', 'other.com']), ['api.a.com']);
+        assert.deepEqual(a2aIntersect(['api.a.com', 'other.com'], ['*.a.com']), ['api.a.com']);
+        assert.deepEqual(a2aIntersect(['*.a.com'], ['*.b.a.com']), ['*.b.a.com']);
     });
 });
 
@@ -166,9 +178,21 @@ describe('verifySchemaForA2A', () => {
         const result = verifySchemaForA2A(
             f.schema, f.sig, 'example.com', 'calculate_sum',
             f.discovery, null, new KeyPinStore(),
-            ctx([])
+            ctx(null)
         );
         assert.equal(result.valid, true, JSON.stringify(result));
+    });
+
+    it('disjoint intersection rejects every provider', () => {
+        const f = setupSchema();
+        const pinStore = new KeyPinStore();
+        const result = verifySchemaForA2A(
+            f.schema, f.sig, 'example.com', 'calculate_sum',
+            f.discovery, null, pinStore,
+            ctx(a2aIntersect(['a.com'], ['example.com']))
+        );
+        assert.equal(result.valid, false);
+        assert.equal(result.error_code, ErrorCode.A2A_SCOPE_VIOLATION);
     });
 
     it('caller allow-list includes provider', () => {
@@ -197,7 +221,7 @@ describe('verifySchemaForA2A', () => {
         const result = verifySchemaForA2A(
             f.schema, f.sig, 'example.com', 'calculate_sum',
             f.discovery, null, new KeyPinStore(),
-            ctx([], A2A_MAX_DELEGATION_DEPTH + 1)
+            ctx(null, A2A_MAX_DELEGATION_DEPTH + 1)
         );
         assert.equal(result.valid, false);
         assert.equal(result.error_code, ErrorCode.A2A_SCOPE_VIOLATION);
@@ -208,7 +232,7 @@ describe('verifySchemaForA2A', () => {
         const result = verifySchemaForA2A(
             f.schema, 'bm90LWEtdmFsaWQtc2lnbmF0dXJl', 'example.com', 'calculate_sum',
             f.discovery, null, new KeyPinStore(),
-            ctx([])
+            ctx(null)
         );
         assert.equal(result.valid, false);
         // Underlying error surfaces, not A2A_SCOPE_VIOLATION
@@ -220,7 +244,7 @@ describe('verifySchemaForA2A', () => {
         const result = verifySchemaForA2A(
             f.schema, f.sig, 'example.com', 'calculate_sum',
             f.discovery, null, new KeyPinStore(),
-            ctx([]),
+            ctx(null),
             'schemapin-v999'
         );
         assert.equal(result.valid, false);

@@ -10,7 +10,7 @@ import sys
 import subprocess
 import getpass
 from pathlib import Path
-from typing import Optional, List
+from typing import Dict, Optional, List
 
 
 class PythonPublisher:
@@ -22,12 +22,26 @@ class PythonPublisher:
         self.python_dir = self.root_dir / "python"
         self.dist_dir = self.root_dir / "dist"
         
-    def run_command(self, cmd: List[str], cwd: Optional[Path] = None, 
-                   check: bool = True) -> subprocess.CompletedProcess:
-        """Run a command and return the result."""
+    def run_command(self, cmd: List[str], cwd: Optional[Path] = None,
+                   check: bool = True,
+                   extra_env: Optional[Dict[str, str]] = None) -> subprocess.CompletedProcess:
+        """Run a command and return the result.
+
+        Secrets must be passed through ``extra_env`` (never in ``cmd``): the
+        command line is printed and is visible to other local users, the
+        environment values are not printed.
+        """
         cwd = cwd or self.root_dir
         print(f"Running: {' '.join(cmd)} (in {cwd})")
-        return subprocess.run(cmd, cwd=cwd, check=check, capture_output=True, text=True)
+        env = None
+        if extra_env:
+            env = {**os.environ, **extra_env}
+        return subprocess.run(cmd, cwd=cwd, check=check, capture_output=True, text=True, env=env)
+
+    @staticmethod
+    def twine_env(username: str, password: str) -> Dict[str, str]:
+        """Credentials for twine, passed via the environment."""
+        return {"TWINE_USERNAME": username, "TWINE_PASSWORD": password}
     
     def check_prerequisites(self) -> bool:
         """Check that all prerequisites are met for publishing."""
@@ -128,11 +142,10 @@ class PythonPublisher:
             cmd = [
                 "twine", "upload",
                 "--repository", "testpypi",
-                "--username", username,
-                "--password", password,
+                "--non-interactive",
             ] + [str(p) for p in packages]
             
-            result = self.run_command(cmd)
+            result = self.run_command(cmd, extra_env=self.twine_env(username, password))
             print("✅ Successfully published to Test PyPI")
             print("🔗 Check your package at: https://test.pypi.org/project/schemapin/")
             return True
@@ -172,11 +185,10 @@ class PythonPublisher:
         try:
             cmd = [
                 "twine", "upload",
-                "--username", username,
-                "--password", password,
+                "--non-interactive",
             ] + [str(p) for p in packages]
             
-            result = self.run_command(cmd)
+            result = self.run_command(cmd, extra_env=self.twine_env(username, password))
             print("✅ Successfully published to PyPI!")
             print("🔗 Check your package at: https://pypi.org/project/schemapin/")
             return True

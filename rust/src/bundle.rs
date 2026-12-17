@@ -29,6 +29,7 @@ use crate::crypto::{calculate_key_id, sign_data, verify_signature, KeyManager};
 use crate::error::{Error, ErrorCode};
 use crate::pinning::{KeyPinStore, PinningResult};
 use crate::types::bundle::{BundleAuthority, SchemaPinTrustBundle};
+use crate::types::revocation::RevocationDocument;
 use crate::verification::parse_rfc3339_strict;
 
 /// Successful [`verify_trust_bundle_with_options`] outcome. `first_use` is
@@ -47,7 +48,16 @@ pub struct BundleVerifyOptions {
     /// Pin an unknown authority on first use (TOFU) instead of failing with
     /// `BUNDLE_AUTHORITY_UNTRUSTED`.
     pub allow_first_use: bool,
+    /// Reject bundles whose `signed_at` is older than this many seconds
+    /// (`BUNDLE_EXPIRED`). When set, `signed_at` must be present, strict
+    /// RFC 3339 and no more than [`BUNDLE_MAX_CLOCK_SKEW_SECS`] in the future.
+    /// `None` disables the check.
+    pub max_age_secs: Option<u64>,
 }
+
+/// Tolerated clock skew for a bundle's `signed_at` when a maximum age is
+/// enforced.
+pub const BUNDLE_MAX_CLOCK_SKEW_SECS: i64 = 300;
 
 /// Pre-seed the expected fingerprint (`sha256:<hex>`) of a bundle authority.
 /// This is the allow-list entry [`verify_trust_bundle`] requires.
@@ -158,7 +168,8 @@ pub fn verify_trust_bundle(
 ///
 /// Steps: require `bundle_authority` + `signature` (`BUNDLE_UNSIGNED`);
 /// reject duplicate domains (`DISCOVERY_INVALID`); reject when `expires_at`
-/// is in the past or not strict RFC 3339 (`BUNDLE_EXPIRED`); look the
+/// is in the past or not strict RFC 3339 (`BUNDLE_EXPIRED`); enforce
+/// `opts.max_age_secs` against `signed_at` (`BUNDLE_EXPIRED`); look the
 /// authority's key fingerprint up by `kid` — a different pinned key is
 /// `KEY_PIN_MISMATCH`, an unknown `kid` is `BUNDLE_AUTHORITY_UNTRUSTED`
 /// unless `opts.allow_first_use`; verify the signature over the canonical
@@ -202,6 +213,33 @@ pub fn verify_trust_bundle_with_options(
                 code: ErrorCode::BundleExpired,
                 message: format!("trust bundle expired at {}", expires_at),
             });
+        }
+    }
+
+    if let Some(max_age) = opts.max_age_secs {
+        let stale = |message: String| Error::Verification {
+            code: ErrorCode::BundleExpired,
+            message,
+        };
+        let raw = bundle.signed_at.as_deref().ok_or_else(|| {
+            stale("trust bundle has no signed_at but a maximum age is required".to_string())
+        })?;
+        let signed_at = parse_rfc3339_strict(raw)
+            .ok_or_else(|| stale(format!("unparseable signed_at '{}'", raw)))?;
+        let age = chrono::Utc::now()
+            .signed_duration_since(signed_at)
+            .num_seconds();
+        if age < -BUNDLE_MAX_CLOCK_SKEW_SECS {
+            return Err(stale(format!(
+                "trust bundle signed_at {} is in the future",
+                raw
+            )));
+        }
+        if age > i64::try_from(max_age).unwrap_or(i64::MAX) {
+            return Err(stale(format!(
+                "trust bundle signed at {} is older than the maximum age of {} seconds",
+                raw, max_age
+            )));
         }
     }
 
@@ -273,9 +311,13 @@ fn merge_rank(
 }
 
 /// Merge trust bundles, deduplicating discovery + revocation documents by
-/// domain. When two bundles carry the same domain, the entry from the bundle
-/// with the newer **parsed** timestamp (`signed_at`, else `created_at`) wins;
-/// unparseable timestamps rank oldest. Equivalent to
+/// domain. When two bundles carry the same domain, the discovery document from
+/// the bundle with the newer **parsed** timestamp (`signed_at`, else
+/// `created_at`) wins; unparseable timestamps rank oldest. Revocation
+/// documents for a domain are combined instead: the winning document keeps its
+/// metadata and its `revoked_keys` are extended with every entry from the
+/// other bundles that it does not already list, so a merge can only add
+/// revocations. Equivalent to
 /// [`merge_trust_bundles_with_precedence`] with no precedence list.
 pub fn merge_trust_bundles(bundles: &[SchemaPinTrustBundle]) -> SchemaPinTrustBundle {
     merge_trust_bundles_with_precedence(bundles, None)
@@ -297,7 +339,7 @@ pub fn merge_trust_bundles_with_precedence(
 
     type Rank = (i64, chrono::DateTime<chrono::Utc>);
     let mut docs: HashMap<String, (Rank, _)> = HashMap::new();
-    let mut revs: HashMap<String, (Rank, _)> = HashMap::new();
+    let mut revs: HashMap<String, Vec<(Rank, &RevocationDocument)>> = HashMap::new();
     let mut newest: Option<chrono::DateTime<chrono::Utc>> = None;
     let mut newest_raw = String::new();
 
@@ -316,18 +358,36 @@ pub fn merge_trust_bundles_with_precedence(
             }
         }
         for r in &b.revocations {
-            match revs.get(&r.domain) {
-                Some((existing, _)) if *existing >= rank => {}
-                _ => {
-                    revs.insert(r.domain.clone(), (rank, r.clone()));
-                }
-            }
+            revs.entry(r.domain.clone()).or_default().push((rank, r));
         }
     }
 
     let mut documents: Vec<_> = docs.into_values().map(|(_, d)| d).collect();
     documents.sort_by(|a, b| a.domain.cmp(&b.domain));
-    let mut revocations: Vec<_> = revs.into_values().map(|(_, r)| r).collect();
+    // Revocations are never dropped by a merge: the winning document supplies
+    // the metadata and its entries come first, then every entry from the
+    // lower-ranked documents whose fingerprint is not already listed.
+    let mut revocations: Vec<RevocationDocument> = revs
+        .into_values()
+        .map(|mut ranked| {
+            // Stable sort: equal ranks keep input order (earlier bundle first).
+            ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
+            let mut merged = ranked[0].1.clone();
+            let mut seen: std::collections::HashSet<String> = merged
+                .revoked_keys
+                .iter()
+                .map(|k| k.fingerprint.clone())
+                .collect();
+            for (_, doc) in &ranked[1..] {
+                for key in &doc.revoked_keys {
+                    if seen.insert(key.fingerprint.clone()) {
+                        merged.revoked_keys.push(key.clone());
+                    }
+                }
+            }
+            merged
+        })
+        .collect();
     revocations.sort_by(|a, b| a.domain.cmp(&b.domain));
 
     SchemaPinTrustBundle {
@@ -395,6 +455,7 @@ mod tests {
             store,
             &BundleVerifyOptions {
                 allow_first_use: true,
+                ..BundleVerifyOptions::default()
             },
         )
         .map(|_| ())
@@ -563,6 +624,101 @@ mod tests {
     }
 
     #[test]
+    fn test_merge_unions_revocations() {
+        use crate::types::revocation::{RevocationReason, RevokedKey};
+
+        let rev = |updated_at: &str, fps: &[&str]| RevocationDocument {
+            schemapin_version: "1.2".to_string(),
+            domain: "example.com".to_string(),
+            updated_at: updated_at.to_string(),
+            revoked_keys: fps
+                .iter()
+                .map(|fp| RevokedKey {
+                    fingerprint: fp.to_string(),
+                    revoked_at: updated_at.to_string(),
+                    reason: RevocationReason::KeyCompromise,
+                })
+                .collect(),
+        };
+        let mut older = make_bundle("example.com", "2026-01-01T00:00:00Z");
+        older.revocations = vec![rev("2026-01-01T00:00:00Z", &["sha256:aa", "sha256:bb"])];
+        let mut newer = make_bundle("example.com", "2026-05-01T00:00:00Z");
+        newer.revocations = vec![rev("2026-05-01T00:00:00Z", &["sha256:cc", "sha256:aa"])];
+        // A newer bundle without any revocation document must not erase them.
+        let newest = make_bundle("example.com", "2026-06-01T00:00:00Z");
+
+        for order in [
+            vec![older.clone(), newer.clone(), newest.clone()],
+            vec![newest, newer, older],
+        ] {
+            let merged = merge_trust_bundles(&order);
+            assert_eq!(merged.revocations.len(), 1);
+            let doc = &merged.revocations[0];
+            assert_eq!(doc.updated_at, "2026-05-01T00:00:00Z");
+            let fps: Vec<&str> = doc
+                .revoked_keys
+                .iter()
+                .map(|k| k.fingerprint.as_str())
+                .collect();
+            assert_eq!(fps, ["sha256:cc", "sha256:aa", "sha256:bb"]);
+            // The duplicate keeps the winning document's entry.
+            assert_eq!(doc.revoked_keys[1].revoked_at, "2026-05-01T00:00:00Z");
+        }
+    }
+
+    #[test]
+    fn test_max_age() {
+        let kp = generate_key_pair().unwrap();
+        let bundle = make_bundle("example.com", "2026-05-15T00:00:00Z");
+        let ts = |offset_secs: i64| {
+            (chrono::Utc::now() + chrono::Duration::seconds(offset_secs))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        };
+        let check = |signed_at: &str, max_age_secs: Option<u64>| {
+            let signed =
+                sign_trust_bundle(&bundle, &kp.private_key_pem, "auth", signed_at, None).unwrap();
+            verify_trust_bundle_with_options(
+                &signed,
+                &mut KeyPinStore::new(),
+                &BundleVerifyOptions {
+                    allow_first_use: true,
+                    max_age_secs,
+                },
+            )
+        };
+        let expired = |r: Result<BundleVerification, Error>| {
+            matches!(
+                r,
+                Err(Error::Verification {
+                    code: ErrorCode::BundleExpired,
+                    ..
+                })
+            )
+        };
+
+        assert!(check(&ts(-3600), None).is_ok(), "off by default");
+        assert!(check(&ts(-3600), Some(7200)).is_ok());
+        assert!(expired(check(&ts(-3600), Some(60))));
+        assert!(check(&ts(60), Some(60)).is_ok(), "small skew tolerated");
+        assert!(expired(check(&ts(3600), Some(60))), "future signed_at");
+        assert!(expired(check("yesterday", Some(60))), "unparseable");
+
+        // No signed_at at all: a hand-built bundle with the field removed.
+        let mut signed =
+            sign_trust_bundle(&bundle, &kp.private_key_pem, "auth", &ts(0), None).unwrap();
+        signed.signed_at = None;
+        let r = verify_trust_bundle_with_options(
+            &signed,
+            &mut KeyPinStore::new(),
+            &BundleVerifyOptions {
+                allow_first_use: true,
+                max_age_secs: Some(60),
+            },
+        );
+        assert!(expired(r));
+    }
+
+    #[test]
     fn test_merge_signed_at_beats_created_at() {
         // A bundle signed later (signed_at) should win even if created_at is older.
         let mut a = make_bundle("example.com", "2026-01-01T00:00:00Z");
@@ -642,6 +798,7 @@ mod tests {
             &mut fresh,
             &BundleVerifyOptions {
                 allow_first_use: true,
+                ..BundleVerifyOptions::default()
             },
         )
         .unwrap();

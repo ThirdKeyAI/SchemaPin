@@ -17,10 +17,162 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The Rust crate uses `p256` 0.14 and requires `crypto-bigint` 0.7.6 or later,
+  which clears RUSTSEC-2026-0387 (timing variability in constant-time
+  operations). Key generation reads OS randomness through `p256` and reports
+  a failure as an error; the `rand` dependency is gone.
 - Updated the pinned Python cryptography dependency and JavaScript development
   dependency lockfile to clear current dependency advisories. The reference
   server uses patched FastAPI, Starlette, AnyIO and Pydantic versions and no
   longer installs unused JWT, password, multipart or file-helper libraries.
+
+Fixes from the 2026-12 follow-up audit. Items marked **Behavior change** can
+make a call that used to succeed fail.
+
+- **Legacy skill signatures are opt-in. Behavior change.** A
+  `schemapin_version: "1.3"` skill signature covers only the root hash, and the
+  version field that selects that format is unsigned. Such documents now fail
+  with `SIGNATURE_INVALID` unless the caller sets `allow_legacy_signatures`
+  (Rust `VerifyOptions` / `ResolverOptions`, Python keyword argument),
+  `allowLegacySignatures` (JavaScript, new trailing argument of the
+  `verifySkill*` functions), `AllowLegacySignatures` (Go `VerifyOptions` /
+  `ResolverOptions`) or passes `--allow-legacy-signatures` to the Python
+  `schemapin-verify --skill` CLI (the Go CLIs and JavaScript have no skill
+  verification command). With the opt-in the legacy walk enforces the same
+  file-count and size caps as the 1.4 walk. JavaScript no longer drops a file
+  named `__proto__` from skill manifests. Rust: `VerifyOptions`,
+  `ResolverOptions` and `BundleVerifyOptions` gained a field, so struct
+  literals that list every field need `..Default::default()`.
+- **`revocation_endpoint` must be on the discovery domain. Behavior change.**
+  The endpoint must be an `https://` URL whose host is the discovery domain or
+  a subdomain of it (spec §6); anything else is never fetched and fails
+  verification (`DISCOVERY_INVALID` where the SDK fetches the endpoint itself,
+  the fail-closed `DISCOVERY_FETCH_FAILED` through a resolver). New helper
+  `validate_revocation_endpoint` / `validateRevocationEndpoint` /
+  `ValidateRevocationEndpoint` in each SDK's domain module.
+- **Key fingerprints no longer depend on point encoding.** JavaScript hashed
+  the SPKI bytes as supplied, so a compressed-point key got a different
+  fingerprint than in Python and Rust (and could be re-presented after being
+  revoked or pinned). The fingerprint is now always computed over the
+  uncompressed-point SPKI (spec §8.2); pins or revocation entries that
+  recorded the old JavaScript-only value for a compressed-point key no longer
+  match. The JavaScript interactive prompt now shows that same fingerprint
+  (it used to show a hash of the PEM text). Go rejects compressed-point keys
+  at parse, as before; this is now documented and tested. New shared vector
+  `tests/cross-language/signatures/compressed-key.json`.
+- **`LocalFileResolver` fails closed (Python, JavaScript). Behavior change.**
+  An unreadable or malformed `{domain}.revocations.json` is a revocation fetch
+  error, as in Rust and Go; only a missing file means "no revocation
+  document".
+- **Skill size caps are enforced before reading.** Every SDK checks the entry
+  count and the file's reported size against the remaining budget before
+  reading it and bounds the read itself; `.schemapin.sig` is read with an
+  8 MiB limit (`MAX_SIGNATURE_FILE_BYTES` / `MaxSignatureFileBytes`). Python
+  skill hashing no longer skips unreadable directories, and Python
+  `load_signature` rejects a `.schemapin.sig` with duplicate keys.
+- **Trust-bundle merges take the union of revocations. Behavior change.**
+  `merge_trust_bundles` used to keep one revocation document per domain by
+  rank, so a newer bundle could drop revocations an older one carried. The
+  winning document now keeps its metadata and gains every revoked key the
+  other bundles list. `verify_trust_bundle` accepts an optional maximum age
+  for `signed_at` (`max_age_secs` / `max_age_seconds` / `maxAgeSeconds` /
+  `MaxAge`, `BUNDLE_EXPIRED` when exceeded); in JavaScript the third argument
+  of `verifyTrustBundle` is now either the `allowFirstUse` boolean or
+  `{ allowFirstUse, maxAgeSeconds }`. The JavaScript
+  `TrustBundleResolver` consumes the same normalized `revoked_keys` projection
+  that the bundle signature covers.
+- **A2A scope is checked before pinning. Behavior change.**
+  `verify_schema_for_a2a` evaluates the delegation depth and the
+  trusted-domains scope before running verification, so an out-of-scope
+  provider is never pinned; an out-of-scope request with a bad signature now
+  reports `A2A_SCOPE_VIOLATION`. Go treats a nil context as an error.
+- **Go `PinKey` is insert-only. Behavior change.** `KeyPinning.PinKey` and
+  `utils.PinKeyForTool` no longer overwrite an existing pin with a different
+  key (`pinning.ErrKeyAlreadyPinned`); replacing a pin requires the explicit
+  `KeyPinning.ReplacePinnedKey` / `ReplacePinnedKeyForTool`. The
+  `always_trust` domain policy now means the same in Go, Python and
+  JavaScript: it skips the first-use prompt, the pinned key keeps being
+  accepted, and a different key is still a mismatch.
+- **CLI pinning fixes. Behavior change.** Python `schemapin-verify`: every
+  interactive prompt choice is honored (never-trust rejects, accept-once does
+  not pin), the key that is displayed is the key that is verified and pinned
+  (single fetch), and skill verification uses the persistent `--pinning-db`
+  store, so a changed key is reported as `KEY_PIN_MISMATCH` across runs. Go
+  `schemapin-verify`: an existing pin database is consulted on every
+  `--domain` verification (a mismatch fails even without `--interactive` or
+  `--auto-pin`), the key is pinned only after the signature verifies, and the
+  pin key uses the normalized domain. The Python and Go CLIs parse JSON with the
+  duplicate-key-rejecting parser.
+- **Robustness.** Python patterns for domains, fingerprints and versions no
+  longer accept a trailing newline. A non-string `public_key_pem` yields a
+  structured `DISCOVERY_INVALID` failure instead of an exception (JavaScript,
+  Python); JavaScript also rejects a non-array discovery `revoked_keys`.
+  Interactive prompts escape control characters in untrusted strings
+  (`sanitize_for_display` / `sanitizeForDisplay` / `SanitizeForDisplay`). Reference server:
+  the rate limiter evicts idle clients, request paths are logged escaped, and
+  key files are written atomically.
+
+- **A2A allow-lists are a tri-state; an empty list allows nothing. Behavior
+  change.** `trusted_domains` used to treat an empty list as unrestricted, so
+  the intersection of two disjoint allow-lists (`[]`) scoped a verification to
+  *every* provider. Absent now means unrestricted (`None` in Rust and Python,
+  `null` / omitted in JavaScript, a `nil` slice in Go) and any list, including
+  `[]`, restricts to its entries; `verify_schema_for_a2a` rejects every
+  provider for `[]` with `A2A_SCOPE_VIOLATION`. `intersect` is now
+  pattern-aware (`*.a.com ∩ api.a.com = api.a.com`), returns `[]` for disjoint
+  lists and returns the absent value only when both inputs are unrestricted.
+  This matches AgentPin 0.4 (spec §20.3–§20.5). Callers that passed an empty
+  list to mean "no restriction" must pass the absent value. Rust:
+  `A2aVerificationContext::trusted_domains` is `Option<Vec<String>>` and the
+  `types::a2a` helpers take `Option<&[String]>` (`intersect` returns
+  `Option<Vec<String>>`). Python: the field defaults to `None`. JavaScript:
+  `trustedDomains` defaults to `null`; `a2aIntersect` may return `null`. Go:
+  `A2AIsUnrestricted` is true only for a `nil` slice.
+- **DNS TXT record selection matches the parser.** `fetch_dns_txt` /
+  `fetchDnsTxt` / `FetchDnsTxt` pre-filtered records on the literal substring
+  `v=schemapin1`, so a record the parser accepts (`v = schemapin1`,
+  `V=schemapin1`) was reported as absent and the cross-check silently did not
+  run. Every record is now offered to the parser and the first one it accepts
+  is used; a record that mentions `schemapin` but does not parse is still a
+  malformed-record error (spec §17.1). The documentation now states plainly
+  that an absent record means the check did not run, that nothing performs
+  the lookup implicitly, and that callers requiring DNS anchoring must treat
+  the absent result as a failure (spec §17.2, `docs/dns-txt.md`).
+- **Python `schemapin-keygen` no longer overwrites or follows links.
+  Behavior change.** The private key file is created exclusively
+  (`O_EXCL | O_NOFOLLOW`, mode 0600); an existing file or symlink at that path
+  is an error unless the new `--force` flag is given, which unlinks the path
+  first and then creates the file exclusively.
+- **Go console prompt: one reader.** After a prompt timed out, its goroutine
+  kept reading the shared input reader concurrently with the next prompt (a
+  data race) and could swallow that prompt's answer. A single long-lived
+  reader goroutine now serves all prompts, and a line that arrives after a
+  prompt timed out and before the next one starts is discarded.
+- **JavaScript console prompt works. Behavior change.**
+  `ConsoleInteractiveHandler` loaded `readline` with `require`, which does not
+  exist in an ES module, so every prompt resolved to "reject" without asking.
+  It now imports `node:readline` and reads the user's choice; inherited
+  property names such as `constructor` are no longer accepted as choices.
+- **Rust dependencies.** `serde_json` floor raised to 1.0.157
+  (RUSTSEC-2026-0650, stack overflow when parsing deeply nested input into
+  `Value`) and `hickory-resolver` to 0.26.2 (DNSSEC validation advisories in
+  `hickory-net` 0.26.1); `Cargo.lock` refreshed within compatible ranges
+  (`rustls`, `rustls-webpki`, `url`, `hickory-*` and others). Go toolchain
+  directive raised to go1.26.11 for standard-library fixes.
+- **Release tooling.** The release workflows use the pinned
+  `dtolnay/rust-toolchain` action instead of the archived
+  `actions-rs/toolchain`, pass the tag name to scripts through the
+  environment instead of interpolating it into shell text, and the docs
+  workflow pins `zensical`. `scripts/publish_python.py` passes the PyPI
+  credentials to twine through `TWINE_USERNAME` / `TWINE_PASSWORD` instead of
+  the command line (which it also printed); `scripts/publish_javascript.sh`
+  no longer builds its command with `eval`.
+- **Reference server image and demo keys.** `server/.dockerignore` keeps
+  `config.json`, `keys/`, `logs/`, `backups/` and the tests out of the Docker
+  build context, so secrets in the working directory are not baked into the
+  image; the container needs `config.json` mounted at run time (see
+  `server/README.md`). The integration demo writes private keys with mode
+  0600.
 
 Fixes from the 2026-10 security review of all four SDKs, the reference server
 and the demo. IDs refer to the review's findings. Wire-format changes are
@@ -112,7 +264,7 @@ called out explicitly; everything else is behavior.
 ### Changed
 
 - Dependency bumps: `h2`, `rustls`, `crossbeam-epoch`, `chacha20` (Rust,
-  optional features); Go toolchain pinned to go1.26.9.
+  optional features); Go toolchain pinned to go1.26.11.
 - `KeyPinning` / `SchemaVerificationWorkflow` are deprecated in favor of
   `KeyPinStore` + `verify_schema_with_resolver`.
 - `rust`: `canonicalize_schema` / `canonicalize_and_hash` return `Result`;

@@ -422,7 +422,21 @@ export class KeyPinning {
         if (domainPolicy === PinningPolicy.NEVER_TRUST) {
             return false;
         } else if (domainPolicy === PinningPolicy.ALWAYS_TRUST) {
-            return this.pinKey(toolId, publicKeyPem, domain, developerName);
+            // "Always trust" only skips the first-use prompt. A key that
+            // differs from the one already pinned is still a mismatch and is
+            // never accepted or overwritten here.
+            const pinned = this.getPinnedKey(toolId, domain);
+            if (!pinned) {
+                if (!(await this._revocationChecker(publicKeyPem, domain))) {
+                    return false;
+                }
+                return this.pinKey(toolId, publicKeyPem, domain, developerName);
+            }
+            if (pinned === publicKeyPem) {
+                this.updateLastVerified(toolId, domain);
+                return true;
+            }
+            return false;
         }
         
         // Check if key is already pinned for this tool at this domain

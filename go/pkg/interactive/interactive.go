@@ -3,11 +3,12 @@ package interactive
 
 import (
 	"bufio"
-	"context"
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ThirdKeyAi/schemapin/go/pkg/crypto"
 )
@@ -66,6 +67,58 @@ type InteractiveHandler interface {
 type ConsoleInteractiveHandler struct {
 	reader  *bufio.Reader
 	timeout time.Duration
+
+	// A single long-lived goroutine owns reader. Prompts ask it for one
+	// line at a time, so a read that is still outstanding when a prompt
+	// times out is never raced by a second reader, and its line can be
+	// recognized as stale and dropped.
+	promptMu    sync.Mutex
+	readerOnce  sync.Once
+	lineReqs    chan struct{}
+	lines       chan lineResult
+	readPending bool
+}
+
+// lineResult is one line read from the console, stamped on arrival.
+type lineResult struct {
+	text string
+	err  error
+	at   time.Time
+}
+
+// readLine returns the next input line that arrived at or after notBefore.
+//
+// A line that arrives earlier answers a prompt that has already timed out
+// and is discarded, so a late keystroke cannot answer the next prompt. ok
+// is false when timeout fires first; the read then stays outstanding and
+// is reused (or discarded) by the next call.
+func (c *ConsoleInteractiveHandler) readLine(notBefore time.Time, timeout <-chan time.Time) (text string, ok bool, err error) {
+	c.readerOnce.Do(func() {
+		c.lineReqs = make(chan struct{}, 1)
+		c.lines = make(chan lineResult, 1)
+		go func() {
+			for range c.lineReqs {
+				text, err := c.reader.ReadString('\n')
+				c.lines <- lineResult{text: text, err: err, at: time.Now()}
+			}
+		}()
+	})
+	for {
+		if !c.readPending {
+			c.lineReqs <- struct{}{}
+			c.readPending = true
+		}
+		select {
+		case r := <-c.lines:
+			c.readPending = false
+			if r.err == nil && r.at.Before(notBefore) {
+				continue
+			}
+			return r.text, true, r.err
+		case <-timeout:
+			return "", false, nil
+		}
+	}
 }
 
 // NewConsoleInteractiveHandler creates a new console handler
@@ -107,11 +160,11 @@ func (c *ConsoleInteractiveHandler) PromptUser(context *PromptContext) (UserDeci
 // DisplayKeyInfo formats key information for console display
 func (c *ConsoleInteractiveHandler) DisplayKeyInfo(keyInfo *KeyInfo) string {
 	var lines []string
-	lines = append(lines, fmt.Sprintf("Fingerprint: %s", keyInfo.Fingerprint))
-	lines = append(lines, fmt.Sprintf("Domain: %s", keyInfo.Domain))
+	lines = append(lines, fmt.Sprintf("Fingerprint: %s", SanitizeForDisplay(keyInfo.Fingerprint)))
+	lines = append(lines, fmt.Sprintf("Domain: %s", SanitizeForDisplay(keyInfo.Domain)))
 
 	if keyInfo.DeveloperName != "" {
-		lines = append(lines, fmt.Sprintf("Developer: %s", keyInfo.DeveloperName))
+		lines = append(lines, fmt.Sprintf("Developer: %s", SanitizeForDisplay(keyInfo.DeveloperName)))
 	}
 
 	if keyInfo.PinnedAt != nil {
@@ -131,16 +184,16 @@ func (c *ConsoleInteractiveHandler) DisplayKeyInfo(keyInfo *KeyInfo) string {
 
 // DisplaySecurityWarning displays a security warning
 func (c *ConsoleInteractiveHandler) DisplaySecurityWarning(warning string) {
-	fmt.Printf("\n⚠️  SECURITY WARNING: %s\n", warning)
+	fmt.Printf("\n⚠️  SECURITY WARNING: %s\n", SanitizeForDisplay(warning))
 }
 
 func (c *ConsoleInteractiveHandler) displayFirstTimePrompt(context *PromptContext) {
-	fmt.Printf("\nFirst-time key encounter for tool: %s\n", context.ToolID)
-	fmt.Printf("Domain: %s\n", context.Domain)
+	fmt.Printf("\nFirst-time key encounter for tool: %s\n", SanitizeForDisplay(context.ToolID))
+	fmt.Printf("Domain: %s\n", SanitizeForDisplay(context.Domain))
 
 	if context.DeveloperInfo != nil {
 		if devName, ok := context.DeveloperInfo["developer_name"]; ok {
-			fmt.Printf("Developer: %s\n", devName)
+			fmt.Printf("Developer: %s\n", SanitizeForDisplay(devName))
 		}
 	}
 
@@ -154,8 +207,8 @@ func (c *ConsoleInteractiveHandler) displayFirstTimePrompt(context *PromptContex
 }
 
 func (c *ConsoleInteractiveHandler) displayKeyChangePrompt(context *PromptContext) {
-	fmt.Printf("\n⚠️  KEY CHANGE DETECTED for tool: %s\n", context.ToolID)
-	fmt.Printf("Domain: %s\n", context.Domain)
+	fmt.Printf("\n⚠️  KEY CHANGE DETECTED for tool: %s\n", SanitizeForDisplay(context.ToolID))
+	fmt.Printf("Domain: %s\n", SanitizeForDisplay(context.Domain))
 
 	if context.CurrentKey != nil {
 		fmt.Println("\nCurrently Pinned Key:")
@@ -172,8 +225,8 @@ func (c *ConsoleInteractiveHandler) displayKeyChangePrompt(context *PromptContex
 }
 
 func (c *ConsoleInteractiveHandler) displayRevokedKeyPrompt(context *PromptContext) {
-	fmt.Printf("\n🚨 REVOKED KEY DETECTED for tool: %s\n", context.ToolID)
-	fmt.Printf("Domain: %s\n", context.Domain)
+	fmt.Printf("\n🚨 REVOKED KEY DETECTED for tool: %s\n", SanitizeForDisplay(context.ToolID))
+	fmt.Printf("Domain: %s\n", SanitizeForDisplay(context.Domain))
 
 	if context.CurrentKey != nil {
 		fmt.Println("\nRevoked Key Information:")
@@ -189,8 +242,8 @@ func (c *ConsoleInteractiveHandler) displayRevokedKeyPrompt(context *PromptConte
 }
 
 func (c *ConsoleInteractiveHandler) displayExpiredKeyPrompt(context *PromptContext) {
-	fmt.Printf("\n⚠️  EXPIRED KEY DETECTED for tool: %s\n", context.ToolID)
-	fmt.Printf("Domain: %s\n", context.Domain)
+	fmt.Printf("\n⚠️  EXPIRED KEY DETECTED for tool: %s\n", SanitizeForDisplay(context.ToolID))
+	fmt.Printf("Domain: %s\n", SanitizeForDisplay(context.Domain))
 
 	if context.CurrentKey != nil {
 		fmt.Println("\nExpired Key Information:")
@@ -230,46 +283,33 @@ func (c *ConsoleInteractiveHandler) getUserChoice(promptType PromptType) (UserDe
 		defaultChoice = UserDecisionReject
 	}
 
-	// Create a channel to handle timeout
-	resultChan := make(chan UserDecision, 1)
-	errorChan := make(chan error, 1)
+	c.promptMu.Lock()
+	defer c.promptMu.Unlock()
 
-	go func() {
-		for {
-			fmt.Print(prompt)
-			input, err := c.reader.ReadString('\n')
-			if err != nil {
-				errorChan <- err
-				return
-			}
+	started := time.Now()
+	timer := time.NewTimer(c.timeout)
+	defer timer.Stop()
 
-			choice := strings.ToLower(strings.TrimSpace(input))
-			if choice == "" {
-				resultChan <- defaultChoice
-				return
-			}
-
-			if decision, ok := choices[choice]; ok {
-				resultChan <- decision
-				return
-			}
-
-			fmt.Println("Invalid choice. Please try again.")
+	for {
+		fmt.Print(prompt)
+		input, ok, err := c.readLine(started, timer.C)
+		if !ok {
+			fmt.Println("\nTimeout reached. Defaulting to reject.")
+			return UserDecisionReject, nil
 		}
-	}()
+		if err != nil {
+			return UserDecisionReject, err
+		}
 
-	// Handle timeout
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
-	defer cancel()
+		choice := strings.ToLower(strings.TrimSpace(input))
+		if choice == "" {
+			return defaultChoice, nil
+		}
+		if decision, ok := choices[choice]; ok {
+			return decision, nil
+		}
 
-	select {
-	case decision := <-resultChan:
-		return decision, nil
-	case err := <-errorChan:
-		return UserDecisionReject, err
-	case <-ctx.Done():
-		fmt.Println("\nTimeout reached. Defaulting to reject.")
-		return UserDecisionReject, nil
+		fmt.Println("Invalid choice. Please try again.")
 	}
 }
 
@@ -308,12 +348,12 @@ func (c *CallbackInteractiveHandler) DisplayKeyInfo(keyInfo *KeyInfo) string {
 	}
 
 	infoParts := []string{
-		fmt.Sprintf("Fingerprint: %s", keyInfo.Fingerprint),
-		fmt.Sprintf("Domain: %s", keyInfo.Domain),
+		fmt.Sprintf("Fingerprint: %s", SanitizeForDisplay(keyInfo.Fingerprint)),
+		fmt.Sprintf("Domain: %s", SanitizeForDisplay(keyInfo.Domain)),
 	}
 
 	if keyInfo.DeveloperName != "" {
-		infoParts = append(infoParts, fmt.Sprintf("Developer: %s", keyInfo.DeveloperName))
+		infoParts = append(infoParts, fmt.Sprintf("Developer: %s", SanitizeForDisplay(keyInfo.DeveloperName)))
 	}
 
 	if keyInfo.IsRevoked {
@@ -326,7 +366,7 @@ func (c *CallbackInteractiveHandler) DisplayKeyInfo(keyInfo *KeyInfo) string {
 // DisplaySecurityWarning displays warning via callback
 func (c *CallbackInteractiveHandler) DisplaySecurityWarning(warning string) {
 	if c.warningCallback != nil {
-		c.warningCallback(fmt.Sprintf("SECURITY WARNING: %s", warning))
+		c.warningCallback(fmt.Sprintf("SECURITY WARNING: %s", SanitizeForDisplay(warning)))
 	}
 }
 
@@ -514,4 +554,28 @@ func (i *InteractivePinningManager) PromptExpiredKey(toolID, domain, expiredKeyP
 	}
 
 	return i.handler.PromptUser(context)
+}
+
+// SanitizeForDisplay makes an untrusted string safe to print in a prompt.
+// Every C0 control character, DEL, C1 control character (U+0080-U+009F),
+// U+2028 and U+2029 is replaced by its \xNN or \uNNNN escape, so a tool id,
+// domain or developer name cannot move the cursor, recolor the terminal or
+// forge extra prompt lines. Invalid UTF-8 bytes are escaped as \xNN.
+func SanitizeForDisplay(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && size == 1:
+			fmt.Fprintf(&b, "\\x%02x", s[i])
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, "\\x%02x", r)
+		case (r >= 0x80 && r <= 0x9f) || r == 0x2028 || r == 0x2029:
+			fmt.Fprintf(&b, "\\u%04x", r)
+		default:
+			b.WriteRune(r)
+		}
+		i += size
+	}
+	return b.String()
 }
