@@ -12,7 +12,7 @@ import (
 	"github.com/ThirdKeyAi/schemapin/go/pkg/crypto"
 	"github.com/ThirdKeyAi/schemapin/go/pkg/discovery"
 	"github.com/ThirdKeyAi/schemapin/go/pkg/domain"
-	"github.com/ThirdKeyAi/schemapin/go/pkg/pinning"
+	"github.com/ThirdKeyAi/schemapin/go/pkg/pinning" //nolint:staticcheck // SchemaVerificationWorkflow wraps the legacy pin store
 )
 
 // SchemaSigningWorkflow provides high-level signing operations
@@ -304,7 +304,7 @@ func (s *SchemaVerificationWorkflow) pinKeyForTool(ctx context.Context, toolID, 
 
 // GetPinnedKeyInfo retrieves information about a pinned key
 func (s *SchemaVerificationWorkflow) GetPinnedKeyInfo(toolID string) (*pinning.PinnedKeyInfo, error) {
-	return s.pinning.GetKeyInfo(toolID)
+	return s.pinning.GetKeyInfo(toolID) //nolint:staticcheck // legacy workflow API, kept for compatibility
 }
 
 // ListPinnedKeys lists all pinned keys
@@ -314,7 +314,7 @@ func (s *SchemaVerificationWorkflow) ListPinnedKeys() ([]map[string]interface{},
 
 // RemovePinnedKey removes a pinned key
 func (s *SchemaVerificationWorkflow) RemovePinnedKey(toolID string) error {
-	return s.pinning.RemovePinnedKey(toolID)
+	return s.pinning.RemovePinnedKey(toolID) //nolint:staticcheck // legacy workflow API, kept for compatibility
 }
 
 // CreateWellKnownResponse creates a .well-known response structure

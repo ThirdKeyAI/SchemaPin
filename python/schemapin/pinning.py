@@ -188,7 +188,8 @@ class KeyPinning:
         where, params = self._where(tool_id, domain)
         with sqlite3.connect(self.db_path) as conn:
             rows = conn.execute(
-                f'SELECT public_key_pem FROM pinned_keys WHERE {where}', params
+                # _where() returns a constant predicate; every value is a bound parameter.
+                f'SELECT public_key_pem FROM pinned_keys WHERE {where}', params  # nosec B608
             ).fetchall()
             if len(rows) != 1:
                 return None
@@ -221,7 +222,8 @@ class KeyPinning:
         where, params = self._where(tool_id, domain)
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.execute(
-                f'UPDATE pinned_keys SET last_verified = ? WHERE {where}',
+                # _where() returns a constant predicate; every value is a bound parameter.
+                f'UPDATE pinned_keys SET last_verified = ? WHERE {where}',  # nosec B608
                 (datetime.now(timezone.utc).isoformat(), *params),
             )
             conn.commit()
@@ -256,7 +258,8 @@ class KeyPinning:
         """
         where, params = self._where(tool_id, domain)
         with sqlite3.connect(self.db_path) as conn:
-            cursor = conn.execute(f'DELETE FROM pinned_keys WHERE {where}', params)
+            # _where() returns a constant predicate; every value is a bound parameter.
+            cursor = conn.execute(f'DELETE FROM pinned_keys WHERE {where}', params)  # nosec B608
             conn.commit()
             return cursor.rowcount > 0
 
@@ -274,12 +277,13 @@ class KeyPinning:
         where, params = self._where(tool_id, domain)
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
-            rows = conn.execute(f'''
-                SELECT tool_id, public_key_pem, domain, developer_name,
-                       pinned_at, last_verified
-                FROM pinned_keys
-                WHERE {where}
-            ''', params).fetchall()
+            query = (
+                'SELECT tool_id, public_key_pem, domain, developer_name, '
+                'pinned_at, last_verified FROM pinned_keys '
+                # _where() returns a constant predicate; every value is a bound parameter.
+                f'WHERE {where}'  # nosec B608
+            )
+            rows = conn.execute(query, params).fetchall()
             if len(rows) != 1:
                 return None
             return dict(rows[0])

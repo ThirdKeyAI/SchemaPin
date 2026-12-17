@@ -11,7 +11,7 @@ import (
 
 	"github.com/ThirdKeyAi/schemapin/go/pkg/crypto"
 	"github.com/ThirdKeyAi/schemapin/go/pkg/discovery"
-	"github.com/ThirdKeyAi/schemapin/go/pkg/pinning"
+	"github.com/ThirdKeyAi/schemapin/go/pkg/pinning" //nolint:staticcheck // tests the legacy pin store
 )
 
 type wellKnownTransport struct{ body string }

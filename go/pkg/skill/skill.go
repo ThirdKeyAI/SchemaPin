@@ -70,9 +70,6 @@ const (
 	// SchemapinVersionLegacy is the root-hash-only format; accepted on
 	// verification, never written.
 	SchemapinVersionLegacy = "1.3"
-
-	schemapinVersionV13 = SchemapinVersionLegacy
-	schemapinVersionV14 = SchemapinVersion
 )
 
 // Caps enforced by CanonicalizeSkill and CanonicalizeSkillV1.

@@ -687,7 +687,8 @@ def test_publish_script_keeps_token_out_of_argv_and_output(tmp_path, monkeypatch
     (tmp_path / "dist").mkdir()
     (tmp_path / "dist" / "schemapin-0.0.0-py3-none-any.whl").write_bytes(b"")
     publisher = module.PythonPublisher(root_dir=tmp_path)
-    secret = "pypi-SECRET-TOKEN-VALUE"
+    # Dummy token, checked for redaction.
+    secret = "pypi-SECRET-TOKEN-VALUE"  # nosec B105
     monkeypatch.setattr(publisher, "get_pypi_credentials", lambda test_pypi=False: ("__token__", secret))
     monkeypatch.setattr("builtins.input", lambda *_: "yes")
 
