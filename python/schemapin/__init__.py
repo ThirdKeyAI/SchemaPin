@@ -41,7 +41,12 @@ from .dns import (
     txt_record_name,
     verify_dns_match,
 )
-from .domain import InvalidDomainError, is_valid_domain, validate_domain
+from .domain import (
+    InvalidDomainError,
+    is_valid_domain,
+    validate_domain,
+    validate_revocation_endpoint,
+)
 from .interactive import (
     CallbackInteractiveHandler,
     ConsoleInteractiveHandler,
@@ -103,7 +108,7 @@ from .verification import (
     verify_schema_with_resolver,
 )
 
-__version__ = "1.4.0a4"
+__version__ = "2.0.0"
 __all__ = [
     "SchemaPinCore",
     "KeyManager",
@@ -151,6 +156,7 @@ __all__ = [
     "InvalidDomainError",
     "validate_domain",
     "is_valid_domain",
+    "validate_revocation_endpoint",
     "RevocationFetchError",
     "SCHEMAPIN_VERSION",
     "SCHEMAPIN_VERSION_LEGACY",

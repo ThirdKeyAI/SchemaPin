@@ -2,8 +2,8 @@
 name: schemapin
 title: SchemaPin
 description: Cryptographic tool schema verification to prevent MCP Rug Pull attacks — ECDSA P-256 signing, SHA-256 hashing, TOFU key pinning, .well-known discovery, signed revocation documents, and (v1.4-alpha across all four languages) signature expiration, DNS TXT cross-verification, and schema version binding (lineage chain)
-version: 1.4.0-alpha.2
-stable_version: 1.3.0
+version: 2.0.0
+stable_version: 2.0.0
 ---
 
 # SchemaPin Development Skills Guide
@@ -299,7 +299,7 @@ tampered = detect_tampered_files(current_manifest, sig.file_manifest)
 
 ---
 
-## v1.4.0-alpha.2 Features (all four languages — preview)
+## v1.4 Features: Schema Version Binding (all four languages)
 
 ### Schema Version Binding (`schema_version` + `previous_hash`)
 
@@ -351,9 +351,9 @@ Full guide: **[docs/schema-version-binding.md](docs/schema-version-binding.md)**
 
 ---
 
-## v1.4.0-alpha.1 Features (all four languages — preview)
+## v1.4 Features: Expiration and DNS TXT (all four languages)
 
-Both features are **additive optional fields/records**: v1.3 verifiers ignore them, and v1.4 signatures without these fields behave identically to v1.3. Python, JavaScript, and Go ports follow in subsequent alphas before the v1.4.0 release.
+Both features are **additive optional fields/records**: v1.3 verifiers ignore them, and v1.4 signatures without these fields behave identically to v1.3.
 
 ### Signature Expiration (`expires_at`)
 

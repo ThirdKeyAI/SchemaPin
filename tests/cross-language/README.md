@@ -39,15 +39,29 @@ SHA-256, the public key and fingerprint, the signature, a copy of the signature
 with a trailing DER byte (must be rejected) and a tampered schema (must be
 rejected). Proves the signing construction `ECDSA(SHA-256(digest))` is shared.
 
+## `signatures/compressed-key.json`
+
+The test-only signing key as a compressed-point SubjectPublicKeyInfo
+(`public_key_pem_compressed`, also at
+`keys/test-only-signing-key.compressed.pub.pem`) next to its usual
+uncompressed encoding. A fingerprint is SHA-256 over the uncompressed-point
+SPKI DER (spec section 8.2), so both encodings must yield `fingerprint`;
+`compressed_spki_sha256` is the value an implementation would wrongly report
+if it hashed the bytes it was given. Python, JavaScript and Rust accept the
+compressed PEM, report `fingerprint` and verify the schema signature vector
+with it. Go rejects compressed-point keys at parse and asserts that instead.
+
 ## `skill/`
 
 `fixture-skill/` is a skill directory with a v1.4 signed signature document
 (skill canonicalization v2); `legacy-v13-skill/` carries a pre-1.4 root-hash
 only signature. `expected.json` lists the expected `skill_hash` and
 `file_manifest` for both, the discovery document to verify against, and the
-signed fields whose tampering must fail. Both directories must verify in every
-SDK; the v1.4 one must fail for every tampered field and for any content
-change.
+signed fields whose tampering must fail. The v1.4 directory must verify in
+every SDK and must fail for every tampered field and for any content change.
+The legacy directory must be refused by default (`SIGNATURE_INVALID`) and must
+verify, with a `legacy_signature_format` warning, only when the caller opts in
+with `allow_legacy_signatures`.
 
 ## `signed_bundle.json`
 
@@ -67,5 +81,6 @@ persistent authority store with it outside of a test run.
 | File | Purpose |
 |------|---------|
 | `test-only-signing-key.pem` / `.pub.pem` | Signs the schema vector and the skill fixtures |
+| `test-only-signing-key.compressed.pub.pem` | The same public key with a compressed EC point (see `signatures/compressed-key.json`) |
 | `test-only-bundle-authority.pem` / `.pub.pem` | Signs `signed_bundle.json` |
 | `reject-p384-public.pem`, `reject-rsa2048-public.pem` | Keys every SDK must refuse (spec section 10) |

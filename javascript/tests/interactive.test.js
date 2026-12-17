@@ -13,6 +13,7 @@ import {
     PromptContext
 } from '../src/interactive.js';
 import { KeyPinning, PinningMode, PinningPolicy } from '../src/pinning.js';
+import { KeyManager } from '../src/crypto.js';
 import { readFileSync, writeFileSync, existsSync, unlinkSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { tmpdir } from 'os';
@@ -61,7 +62,13 @@ describe('InteractivePinningManager', () => {
         assert(keyInfo instanceof KeyInfo);
         assert.strictEqual(keyInfo.domain, testDomain);
         assert.strictEqual(keyInfo.developerName, testDeveloperName);
-        assert(keyInfo.fingerprint.startsWith('sha256:'));
+        // A placeholder PEM has no fingerprint; a real key shows its real one.
+        assert.strictEqual(keyInfo.fingerprint, 'Invalid key');
+        const { publicKey } = KeyManager.generateKeypair();
+        assert.strictEqual(
+            manager.createKeyInfo(publicKey, testDomain).fingerprint,
+            KeyManager.calculateKeyFingerprint(publicKey)
+        );
     });
 
     test('promptFirstTimeKey calls handler with correct context', async () => {
@@ -336,5 +343,44 @@ describe('Domain Policy Management', () => {
             if (existsSync(dbPath)) unlinkSync(dbPath);
             try { require('fs').rmSync(tempDir, { recursive: true }); } catch (e) {}
         }
+    });
+});
+describe('ConsoleInteractiveHandler prompt', () => {
+    // Drive the handler's real readline interface from an in-memory stream.
+    async function ask(promptType, typed) {
+        const { ConsoleInteractiveHandler } = await import('../src/interactive.js');
+        const { PassThrough } = await import('node:stream');
+        const handler = new ConsoleInteractiveHandler();
+        assert.strictEqual(typeof handler.readline?.createInterface, 'function');
+        const realReadline = handler.readline;
+        const input = new PassThrough();
+        handler.readline = {
+            createInterface: () => realReadline.createInterface({ input, output: new PassThrough() })
+        };
+        const originalLog = console.log;
+        console.log = () => {};
+        try {
+            const pending = handler._getUserChoice(promptType);
+            // One line per prompt: a line that arrives while no question is
+            // pending would be dropped by readline.
+            for (const line of typed) {
+                input.write(line);
+                await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+            return await pending;
+        } finally {
+            console.log = originalLog;
+        }
+    }
+
+    test('reads the decision the user typed instead of always rejecting', async () => {
+        assert.strictEqual(await ask(PromptType.FIRST_TIME_KEY, ['a\n']), UserDecision.ACCEPT);
+        assert.strictEqual(await ask(PromptType.FIRST_TIME_KEY, ['n\n']), UserDecision.NEVER_TRUST);
+        assert.strictEqual(await ask(PromptType.FIRST_TIME_KEY, ['\n']), UserDecision.REJECT);
+    });
+
+    test('a revoked key cannot be accepted and inherited property names are not choices', async () => {
+        assert.strictEqual(await ask(PromptType.REVOKED_KEY, ['a\n', 'r\n']), UserDecision.REJECT);
+        assert.strictEqual(await ask(PromptType.FIRST_TIME_KEY, ['constructor\n', 't\n']), UserDecision.ALWAYS_TRUST);
     });
 });

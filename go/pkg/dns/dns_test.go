@@ -204,3 +204,39 @@ func TestTxtRecordName(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectTxtRecordAcceptsEverythingTheParserAccepts(t *testing.T) {
+	other := "google-site-verification=abc"
+	for _, form := range []string{
+		"v = schemapin1; fp = sha256:abc",
+		"V=schemapin1; FP=sha256:abc",
+		"fp=sha256:abc;v=schemapin1",
+	} {
+		if _, err := ParseTxtRecord(form); err != nil {
+			t.Fatalf("parser rejects %q: %v", form, err)
+		}
+		rec, err := selectTxtRecord([]string{other, form})
+		if err != nil || rec == nil || rec.Fingerprint != "sha256:abc" {
+			t.Errorf("selectTxtRecord(%q) = %+v, %v", form, rec, err)
+		}
+	}
+
+	// Unrelated records only: absent.
+	if rec, err := selectTxtRecord([]string{other}); rec != nil || err != nil {
+		t.Errorf("unrelated record should be absent, got %+v, %v", rec, err)
+	}
+	if rec, err := selectTxtRecord(nil); rec != nil || err != nil {
+		t.Errorf("no records should be absent, got %+v, %v", rec, err)
+	}
+
+	// A malformed SchemaPin record is an error, not an absent record.
+	if rec, err := selectTxtRecord([]string{other, "v=schemapin1; kid=x"}); rec != nil || err == nil {
+		t.Errorf("malformed record should error, got %+v, %v", rec, err)
+	}
+
+	// A later valid record wins over an earlier malformed one.
+	rec, err := selectTxtRecord([]string{"v=schemapin9; fp=sha256:abc", "v=schemapin1; fp=sha256:def"})
+	if err != nil || rec == nil || rec.Fingerprint != "sha256:def" {
+		t.Errorf("expected the valid record, got %+v, %v", rec, err)
+	}
+}

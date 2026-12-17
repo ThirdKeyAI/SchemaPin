@@ -205,6 +205,8 @@ discovery = resolver.resolve("example.com")
 # Reads: /path/to/discovery-docs/example.com.json
 ```
 
+A missing `{domain}.revocations.json` means "no standalone revocation document". A revocation file that exists but cannot be read or parsed is an error in every SDK — verification fails closed instead of treating the key as not revoked.
+
 ### TrustBundleResolver
 
 Uses an in-memory trust bundle:

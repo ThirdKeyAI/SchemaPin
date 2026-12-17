@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ThirdKeyAi/schemapin/go/pkg/crypto"
 	"github.com/ThirdKeyAi/schemapin/go/pkg/discovery"
@@ -412,4 +413,128 @@ func findFixture(t *testing.T) string {
 	}
 	t.Fatalf("could not locate tests/cross-language/signed_bundle.json from %s", dir)
 	return ""
+}
+
+func revDoc(domain, updatedAt string, fingerprints ...string) revocation.RevocationDocument {
+	doc := revocation.RevocationDocument{SchemapinVersion: "1.2", Domain: domain, UpdatedAt: updatedAt}
+	for _, fp := range fingerprints {
+		doc.RevokedKeys = append(doc.RevokedKeys, revocation.RevokedKey{
+			Fingerprint: fp, RevokedAt: updatedAt, Reason: revocation.ReasonKeyCompromise,
+		})
+	}
+	return doc
+}
+
+// TestMergeUnionsRevocations: a newer or higher-ranked bundle must never
+// make a revocation carried by another bundle disappear.
+func TestMergeUnionsRevocations(t *testing.T) {
+	older := makeDistBundle("example.com", "2026-01-01T00:00:00Z")
+	older.Revocations = []revocation.RevocationDocument{
+		revDoc("example.com", "2026-01-01T00:00:00Z", "sha256:compromised", "sha256:shared"),
+	}
+	newer := makeDistBundle("example.com", "2026-05-01T00:00:00Z")
+	newer.Revocations = []revocation.RevocationDocument{
+		revDoc("example.com", "2026-05-01T00:00:00Z", "sha256:shared", "sha256:new"),
+	}
+	// A newer bundle with no revocation document at all must not clear them.
+	newest := makeDistBundle("example.com", "2026-06-01T00:00:00Z")
+	other := makeDistBundle("other.com", "2026-03-01T00:00:00Z")
+	other.Revocations = []revocation.RevocationDocument{revDoc("other.com", "2026-03-01T00:00:00Z", "sha256:other")}
+
+	for _, order := range [][]*SchemaPinTrustBundle{
+		{older, newer, newest, other},
+		{other, newest, newer, older},
+	} {
+		merged := MergeTrustBundles(order)
+		if len(merged.Revocations) != 2 {
+			t.Fatalf("revocations len = %d, want 2", len(merged.Revocations))
+		}
+		rev := merged.FindRevocation("example.com")
+		if rev == nil {
+			t.Fatal("example.com revocations dropped")
+		}
+		// Winning (newer) document first, then unseen entries from the rest.
+		got := []string{}
+		for _, k := range rev.RevokedKeys {
+			got = append(got, k.Fingerprint)
+		}
+		want := []string{"sha256:shared", "sha256:new", "sha256:compromised"}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("revoked keys = %v, want %v", got, want)
+		}
+		if rev.UpdatedAt != "2026-05-01T00:00:00Z" {
+			t.Errorf("merged document must be based on the winning one, updated_at = %s", rev.UpdatedAt)
+		}
+		if o := merged.FindRevocation("other.com"); o == nil || len(o.RevokedKeys) != 1 {
+			t.Errorf("other.com revocations wrong: %+v", o)
+		}
+	}
+	// Inputs are not mutated.
+	if len(newer.Revocations[0].RevokedKeys) != 2 || len(older.Revocations[0].RevokedKeys) != 2 {
+		t.Error("merge mutated its inputs")
+	}
+}
+
+func TestMergeUnionRespectsPrecedence(t *testing.T) {
+	privA, privB := genKeyPair(t), genKeyPair(t)
+	a := makeDistBundle("example.com", "2026-01-01T00:00:00Z")
+	a.Revocations = []revocation.RevocationDocument{revDoc("example.com", "2026-01-01T00:00:00Z", "sha256:a")}
+	b := makeDistBundle("example.com", "2026-05-01T00:00:00Z")
+	b.Revocations = []revocation.RevocationDocument{revDoc("example.com", "2026-05-01T00:00:00Z", "sha256:b")}
+	sa, err := SignTrustBundle(a, privA, "auth-a", "2026-01-01T00:00:00Z", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb, err := SignTrustBundle(b, privB, "auth-b", "2026-05-01T00:00:00Z", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := MergeTrustBundlesWithPrecedence([]*SchemaPinTrustBundle{sb, sa}, []string{"auth-a", "auth-b"})
+	rev := merged.FindRevocation("example.com")
+	if rev == nil || len(rev.RevokedKeys) != 2 ||
+		rev.RevokedKeys[0].Fingerprint != "sha256:a" || rev.RevokedKeys[1].Fingerprint != "sha256:b" {
+		t.Fatalf("expected the preferred authority's entries first, then the rest: %+v", rev)
+	}
+}
+
+func TestBundleMaxAge(t *testing.T) {
+	priv := genKeyPair(t)
+	sign := func(signedAt string) *SchemaPinTrustBundle {
+		t.Helper()
+		signed, err := SignTrustBundle(makeDistBundle("example.com", "2026-01-01T00:00:00Z"), priv, "auth", signedAt, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signed
+	}
+	verify := func(b *SchemaPinTrustBundle, maxAge time.Duration) error {
+		_, err := VerifyTrustBundleWithOptions(b, NewAuthorityPinStore(), BundleVerifyOptions{AllowFirstUse: true, MaxAge: maxAge})
+		return err
+	}
+	now := time.Now().UTC()
+	stamp := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339) }
+
+	fresh := sign(stamp(-time.Hour))
+	if err := verify(fresh, 24*time.Hour); err != nil {
+		t.Fatalf("fresh bundle must verify: %v", err)
+	}
+	stale := sign(stamp(-48 * time.Hour))
+	if err := verify(stale, 0); err != nil {
+		t.Fatalf("max age is off by default: %v", err)
+	}
+	if code := bundleErrCode(t, verify(stale, 24*time.Hour)); code != ErrBundleExpired {
+		t.Errorf("stale bundle: code = %s, want %s", code, ErrBundleExpired)
+	}
+	if err := verify(sign(stamp(2*time.Minute)), time.Hour); err != nil {
+		t.Errorf("small clock skew must be tolerated: %v", err)
+	}
+	if code := bundleErrCode(t, verify(sign(stamp(time.Hour)), 24*time.Hour)); code != ErrBundleExpired {
+		t.Errorf("future signed_at: code = %s, want %s", code, ErrBundleExpired)
+	}
+	if code := bundleErrCode(t, verify(sign("yesterday"), 24*time.Hour)); code != ErrBundleExpired {
+		t.Errorf("unparseable signed_at: code = %s, want %s", code, ErrBundleExpired)
+	}
+	if code := bundleErrCode(t, verify(sign(""), 24*time.Hour)); code != ErrBundleExpired {
+		t.Errorf("missing signed_at: code = %s, want %s", code, ErrBundleExpired)
+	}
 }

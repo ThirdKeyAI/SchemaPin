@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use schemapin::error::ErrorCode;
 use schemapin::skill::{
     canonicalize_skill, canonicalize_skill_v1, load_signature, verify_skill_offline,
     verify_skill_offline_with_options, VerifyOptions,
@@ -99,7 +100,7 @@ fn v14_fixture_tampered_fields_fail() {
 }
 
 #[test]
-fn legacy_v13_fixture_verifies_with_warning() {
+fn legacy_v13_fixture_needs_explicit_opt_in() {
     let (root, exp) = fixtures();
     let dir = root.join(&exp.legacy_v13.skill_dir);
     let (root_hash, manifest) = canonicalize_skill_v1(&dir).unwrap();
@@ -108,6 +109,8 @@ fn legacy_v13_fixture_verifies_with_warning() {
         exp.legacy_v13.skill_hash
     );
     assert_eq!(manifest, exp.legacy_v13.file_manifest);
+
+    // Default: refused.
     let r = verify_skill_offline_with_options(
         &dir,
         &exp.discovery,
@@ -116,6 +119,22 @@ fn legacy_v13_fixture_verifies_with_warning() {
         None,
         &VerifyOptions {
             domain: Some(&exp.domain),
+            ..VerifyOptions::default()
+        },
+    );
+    assert!(!r.valid);
+    assert_eq!(r.error_code, Some(ErrorCode::SignatureInvalid));
+
+    // Opt-in: verifies with a warning.
+    let r = verify_skill_offline_with_options(
+        &dir,
+        &exp.discovery,
+        None,
+        None,
+        None,
+        &VerifyOptions {
+            domain: Some(&exp.domain),
+            allow_legacy_signatures: true,
             ..VerifyOptions::default()
         },
     );

@@ -2,7 +2,7 @@
 
 import base64
 import hashlib
-from typing import Any, Tuple
+from typing import Any
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -18,7 +18,7 @@ REQUIRED_CURVE = "secp256r1"
 
 def _require_p256(key: Any, what: str) -> None:
     """Raise ``ValueError`` unless ``key`` is an ECDSA key on secp256r1."""
-    if not isinstance(key, (EllipticCurvePrivateKey, EllipticCurvePublicKey)):
+    if not isinstance(key, EllipticCurvePrivateKey | EllipticCurvePublicKey):
         raise ValueError(f"{what} is not an ECDSA key (got {type(key).__name__})")
     if key.curve.name != REQUIRED_CURVE:
         raise ValueError(
@@ -30,7 +30,7 @@ class KeyManager:
     """Manages ECDSA P-256 key generation and serialization."""
 
     @staticmethod
-    def generate_keypair() -> Tuple[EllipticCurvePrivateKey, EllipticCurvePublicKey]:
+    def generate_keypair() -> tuple[EllipticCurvePrivateKey, EllipticCurvePublicKey]:
         """
         Generate new ECDSA P-256 key pair.
 

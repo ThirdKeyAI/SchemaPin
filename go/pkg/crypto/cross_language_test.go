@@ -102,3 +102,39 @@ func TestNonP256KeysRejected(t *testing.T) {
 		}
 	}
 }
+
+type compressedKeyVector struct {
+	Uncompressed string `json:"public_key_pem_uncompressed"`
+	Compressed   string `json:"public_key_pem_compressed"`
+	Fingerprint  string `json:"fingerprint"`
+}
+
+// TestCrossLanguageCompressedKey covers the compressed-point fixture. A key
+// fingerprint is SHA-256 over the uncompressed-point SPKI DER. The Go SDK
+// refuses compressed-point keys at parse, so it can never report a
+// fingerprint that differs from the other SDKs for the same key.
+func TestCrossLanguageCompressedKey(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(fixtureRoot(t), "signatures", "compressed-key.json")) // #nosec G304
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v compressedKeyVector
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	km := NewKeyManager()
+
+	fp, err := km.CalculateKeyFingerprintFromPEM(v.Uncompressed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fp != v.Fingerprint {
+		t.Fatalf("fingerprint mismatch: got %s want %s", fp, v.Fingerprint)
+	}
+	if _, err := km.LoadPublicKeyPEM(v.Compressed); err == nil {
+		t.Fatal("compressed-point key must be rejected at parse")
+	}
+	if fp, err := km.CalculateKeyFingerprintFromPEM(v.Compressed); err == nil {
+		t.Fatalf("compressed-point key must not be fingerprinted, got %s", fp)
+	}
+}

@@ -95,14 +95,24 @@ export class KeyManager {
     /**
      * Calculate SHA-256 fingerprint of public key.
      *
+     * The fingerprint is SHA-256 over the uncompressed-point
+     * SubjectPublicKeyInfo DER, independent of how the input PEM encodes the
+     * point.
+     *
      * @param {string} publicKeyPem - PEM-encoded public key string
      * @returns {string} SHA-256 fingerprint in format 'sha256:hexstring'
      */
     static calculateKeyFingerprint(publicKeyPem) {
-        // Convert PEM to DER format for consistent fingerprinting
         const keyObject = createPublicKey(publicKeyPem);
         assertP256(keyObject, 'public key');
-        const der = keyObject.export({ type: 'spki', format: 'der' });
+        // Node preserves the point encoding of the input when it re-exports
+        // an SPKI, so a compressed-point key would hash differently from the
+        // same key in uncompressed form. Rebuild the key from its affine
+        // coordinates (JWK x/y) so the fingerprint is always taken over the
+        // uncompressed-point SPKI DER, as in every other SDK.
+        const { x, y } = keyObject.export({ format: 'jwk' });
+        const normalized = createPublicKey({ key: { kty: 'EC', crv: 'P-256', x, y }, format: 'jwk' });
+        const der = normalized.export({ type: 'spki', format: 'der' });
         const hash = createHash('sha256').update(der).digest('hex');
         return `sha256:${hash}`;
     }

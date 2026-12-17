@@ -91,7 +91,15 @@ type BundleVerifyOptions struct {
 	// AllowFirstUse pins an unknown authority on first use (TOFU) instead of
 	// failing with ErrBundleAuthorityUntrusted.
 	AllowFirstUse bool
+	// MaxAge, when positive, rejects bundles whose signed_at is missing,
+	// unparseable, older than MaxAge, or more than five minutes in the
+	// future (ErrBundleExpired). Zero disables the check.
+	MaxAge time.Duration
 }
+
+// maxSignedAtSkew is how far in the future signed_at may lie when
+// BundleVerifyOptions.MaxAge is set.
+const maxSignedAtSkew = 300 * time.Second
 
 // SeedBundleAuthority pre-seeds the expected fingerprint (sha256:<hex>) of a
 // bundle authority. This is the allow-list entry VerifyTrustBundle requires.
@@ -324,7 +332,9 @@ func VerifyTrustBundle(b *SchemaPinTrustBundle, authorityPinStore *AuthorityPinS
 //
 // Steps: require bundle_authority + signature (else ErrBundleUnsigned); reject
 // duplicate domains (ErrDiscoveryInvalid); reject when expires_at is in the
-// past or not strict RFC 3339 (ErrBundleExpired); look the authority's key
+// past or not strict RFC 3339 (ErrBundleExpired); when opts.MaxAge is set,
+// reject a missing, unparseable, too old or future signed_at
+// (ErrBundleExpired); look the authority's key
 // fingerprint up by kid -- a different pinned key is ErrKeyPinMismatch, an
 // unknown kid is ErrBundleAuthorityUntrusted unless opts.AllowFirstUse; verify
 // the signature over the canonical bytes (ErrSignatureInvalid); pin the
@@ -353,6 +363,23 @@ func VerifyTrustBundleWithOptions(b *SchemaPinTrustBundle, authorityPinStore *Au
 		if time.Now().After(exp) {
 			return nil, newBundleError(ErrBundleExpired,
 				fmt.Sprintf("trust bundle expired at %s", b.ExpiresAt))
+		}
+	}
+
+	if opts.MaxAge > 0 {
+		signedAt, ok := parseRFC3339Strict(b.SignedAt)
+		if !ok {
+			return nil, newBundleError(ErrBundleExpired,
+				fmt.Sprintf("a maximum age is required but signed_at '%s' is missing or unparseable", b.SignedAt))
+		}
+		now := time.Now()
+		if signedAt.After(now.Add(maxSignedAtSkew)) {
+			return nil, newBundleError(ErrBundleExpired,
+				fmt.Sprintf("trust bundle signed_at %s is in the future", b.SignedAt))
+		}
+		if now.Sub(signedAt) > opts.MaxAge {
+			return nil, newBundleError(ErrBundleExpired,
+				fmt.Sprintf("trust bundle signed at %s is older than the maximum age %s", b.SignedAt, opts.MaxAge))
 		}
 	}
 
@@ -435,10 +462,13 @@ func rankOf(b *SchemaPinTrustBundle, precedence []string) mergeRank {
 	return mergeRank{precedence: rank, ts: ts}
 }
 
-// MergeTrustBundles merges trust bundles, deduplicating discovery + revocation
-// documents by domain. When two bundles carry the same domain, the entry from
-// the bundle with the newer parsed timestamp (signed_at, else created_at)
-// wins; unparseable timestamps rank oldest. Equivalent to
+// MergeTrustBundles merges trust bundles by domain. When two bundles carry a
+// discovery document for the same domain, the one from the bundle with the
+// newer parsed timestamp (signed_at, else created_at) wins; unparseable
+// timestamps rank oldest. Revocations are never dropped: the revocation
+// documents for a domain are combined into the winning document with the
+// union of every revoked key (winning document's entries first, then unseen
+// fingerprints from lower-ranked documents). Equivalent to
 // MergeTrustBundlesWithPrecedence(bundles, nil).
 func MergeTrustBundles(bundles []*SchemaPinTrustBundle) *SchemaPinTrustBundle {
 	return MergeTrustBundlesWithPrecedence(bundles, nil)
@@ -463,7 +493,7 @@ func MergeTrustBundlesWithPrecedence(bundles []*SchemaPinTrustBundle, authorityP
 	}
 
 	docs := map[string]docEntry{}
-	revs := map[string]revEntry{}
+	revs := map[string][]revEntry{}
 	var newest *mergeRank
 	newestRaw := ""
 
@@ -484,10 +514,7 @@ func MergeTrustBundlesWithPrecedence(bundles []*SchemaPinTrustBundle, authorityP
 			docs[d.Domain] = docEntry{rank: rank, doc: d}
 		}
 		for _, r := range b.Revocations {
-			if existing, ok := revs[r.Domain]; ok && !rank.greater(existing.rank) {
-				continue
-			}
-			revs[r.Domain] = revEntry{rank: rank, rev: r}
+			revs[r.Domain] = append(revs[r.Domain], revEntry{rank: rank, rev: r})
 		}
 	}
 
@@ -498,8 +525,25 @@ func MergeTrustBundlesWithPrecedence(bundles []*SchemaPinTrustBundle, authorityP
 	sort.Slice(documents, func(i, j int) bool { return documents[i].Domain < documents[j].Domain })
 
 	revocations := make([]revocation.RevocationDocument, 0, len(revs))
-	for _, e := range revs {
-		revocations = append(revocations, e.rev)
+	for _, entries := range revs {
+		// Highest rank first; equal ranks keep input order.
+		sort.SliceStable(entries, func(i, j int) bool { return entries[i].rank.greater(entries[j].rank) })
+		merged := entries[0].rev
+		merged.RevokedKeys = nil
+		seen := map[string]bool{}
+		for _, e := range entries {
+			for _, k := range e.rev.RevokedKeys {
+				if seen[k.Fingerprint] {
+					continue
+				}
+				seen[k.Fingerprint] = true
+				merged.RevokedKeys = append(merged.RevokedKeys, k)
+			}
+		}
+		if merged.RevokedKeys == nil {
+			merged.RevokedKeys = []revocation.RevokedKey{}
+		}
+		revocations = append(revocations, merged)
 	}
 	sort.Slice(revocations, func(i, j int) bool { return revocations[i].Domain < revocations[j].Domain })
 

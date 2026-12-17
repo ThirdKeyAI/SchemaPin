@@ -31,7 +31,7 @@ Use :func:`parse_txt_record` to parse a raw TXT string and
 """
 
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any
 
 from .crypto import KeyManager
 
@@ -47,7 +47,7 @@ class DnsTxtRecord:
 
     version: str
     fingerprint: str
-    kid: Optional[str] = None
+    kid: str | None = None
 
 
 def parse_txt_record(value: str) -> DnsTxtRecord:
@@ -65,9 +65,9 @@ def parse_txt_record(value: str) -> DnsTxtRecord:
             fields, when the version is not ``schemapin1``, when ``fp`` lacks
             the ``sha256:`` prefix, or when a field is missing ``=``.
     """
-    version: Optional[str] = None
-    kid: Optional[str] = None
-    fp: Optional[str] = None
+    version: str | None = None
+    kid: str | None = None
+    fp: str | None = None
 
     for raw_part in value.split(";"):
         part = raw_part.strip()
@@ -99,7 +99,7 @@ def parse_txt_record(value: str) -> DnsTxtRecord:
 
 
 def verify_dns_match(
-    discovery: Dict[str, Any], txt: DnsTxtRecord
+    discovery: dict[str, Any], txt: DnsTxtRecord
 ) -> None:
     """Cross-check the DNS TXT record's fingerprint against the discovery doc.
 
@@ -128,7 +128,7 @@ def txt_record_name(domain: str) -> str:
     return f"_schemapin.{domain.rstrip('.')}"
 
 
-def fetch_dns_txt(domain: str) -> Optional[DnsTxtRecord]:
+def fetch_dns_txt(domain: str) -> DnsTxtRecord | None:
     """Fetch and parse the ``_schemapin.{domain}`` TXT record.
 
     Requires the optional ``dnspython`` dependency. Install with::
@@ -141,9 +141,15 @@ def fetch_dns_txt(domain: str) -> Optional[DnsTxtRecord]:
         The parsed record when present, or ``None`` when no
         ``_schemapin.{domain}`` TXT record exists.
 
-    Multiple matching TXT chunks are joined per RFC 1464 (concatenation in
-    emit order). Multiple separate TXT records at the same name are not
-    supported -- the first record containing ``v=schemapin1`` wins.
+    Multiple TXT chunks are joined per RFC 1464 (concatenation in emit
+    order). When several TXT records exist at the same name, the first one
+    that :func:`parse_txt_record` accepts wins.
+
+    A ``None`` return means the cross-check DID NOT RUN, not that it passed:
+    an attacker who can suppress or strip the TXT answer gets the same
+    result. Callers that require DNS anchoring MUST treat ``None`` as a
+    verification failure. Nothing in this module or in the resolvers calls
+    ``fetch_dns_txt`` implicitly.
 
     Raises:
         ImportError: When ``dnspython`` is not installed.
@@ -167,16 +173,37 @@ def fetch_dns_txt(domain: str) -> Optional[DnsTxtRecord]:
     except dns.exception.DNSException as e:
         raise RuntimeError(f"DNS TXT lookup failed for {name}: {e}") from e
 
+    values = []
     for record in answer:
         # dnspython exposes TXT chunks via .strings (list of bytes) per RFC 1464.
         chunks = getattr(record, "strings", None) or []
         try:
             joined = "".join(
-                c.decode("utf-8", errors="replace") if isinstance(c, (bytes, bytearray)) else str(c)
+                c.decode("utf-8", errors="replace") if isinstance(c, bytes | bytearray) else str(c)
                 for c in chunks
             )
         except Exception:
             joined = str(record)
-        if "v=schemapin1" in joined:
-            return parse_txt_record(joined)
+        values.append(joined)
+    return _select_txt_record(values)
+
+
+def _select_txt_record(values: list[str]) -> DnsTxtRecord | None:
+    """Return the first value that :func:`parse_txt_record` accepts.
+
+    Every record is offered to the parser, so the selection accepts exactly
+    what the parser accepts (``v = schemapin1``, ``V=schemapin1``, ...).
+    When no record parses, the parse error of the first record that mentions
+    ``schemapin`` is raised (a malformed SchemaPin record is an error, not an
+    absent one); unrelated TXT records are ignored.
+    """
+    first_error: ValueError | None = None
+    for value in values:
+        try:
+            return parse_txt_record(value)
+        except ValueError as e:
+            if first_error is None and "schemapin" in value.lower():
+                first_error = e
+    if first_error is not None:
+        raise first_error
     return None

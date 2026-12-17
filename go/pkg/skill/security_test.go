@@ -123,7 +123,7 @@ func TestLegacyV13DocumentStillVerifiesWithWarning(t *testing.T) {
 	privPEM, pubPEM := makeKeypair(t)
 	dir := createSkillDir(t, map[string]string{"SKILL.md": "# hi", "sub/x.txt": "x"})
 	sig := signLegacyV13(t, dir, privPEM, "example.com")
-	r := VerifySkillOfflineWithOptions(dir, makeDiscovery(pubPEM), nil, nil, nil, VerifyOptions{Domain: "example.com"})
+	r := VerifySkillOfflineWithOptions(dir, makeDiscovery(pubPEM), nil, nil, nil, VerifyOptions{Domain: "example.com", AllowLegacySignatures: true})
 	if !r.Valid {
 		t.Fatalf("legacy document must verify: %+v", r)
 	}

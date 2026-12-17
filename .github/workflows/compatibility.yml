@@ -47,6 +47,9 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install --upgrade pip 'setuptools>=83.0.0' wheel
-      - run: python -m pip install -e './python[dev]' -r server/requirements.txt httpx pip-audit
+      - run: python -m pip install -e './python[dev]' -r server/requirements.txt httpx
       - run: python -m pytest python/tests server/tests
-      - run: pip-audit --progress-spinner off
+      # pip-audit runs from its own pipx environment and audits this one, so its
+      # own dependencies (filelock, which has no fixed release for 3.10) are not
+      # counted as SchemaPin's.
+      - run: PIPAPI_PYTHON_LOCATION="$(command -v python)" pipx run pip-audit --progress-spinner off

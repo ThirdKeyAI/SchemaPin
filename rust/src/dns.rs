@@ -130,9 +130,15 @@ pub fn txt_record_name(domain: &str) -> String {
 /// - `Ok(None)` — no `_schemapin` TXT record exists for the domain
 /// - `Err(_)` — DNS resolution error or the record exists but is malformed
 ///
-/// Multiple matching TXT chunks are joined per RFC 1464 (concatenation in
-/// emit order). Multiple separate TXT records at the same name are not
-/// supported — the first valid record wins.
+/// Multiple TXT chunks are joined per RFC 1464 (concatenation in emit
+/// order). When several TXT records exist at the same name, the first one
+/// that [`parse_txt_record`] accepts wins.
+///
+/// `Ok(None)` means the cross-check **did not run**, not that it passed: an
+/// attacker who can suppress or strip the TXT answer gets the same result.
+/// Callers that require DNS anchoring MUST treat `Ok(None)` as a
+/// verification failure. Nothing in this crate calls `fetch_dns_txt`
+/// implicitly.
 #[cfg(feature = "dns")]
 pub async fn fetch_dns_txt(domain: &str) -> Result<Option<DnsTxtRecord>, Error> {
     use hickory_resolver::proto::rr::RData;
@@ -161,6 +167,7 @@ pub async fn fetch_dns_txt(domain: &str) -> Result<Option<DnsTxtRecord>, Error> 
         }
     };
 
+    let mut values: Vec<String> = Vec::new();
     for record in lookup.answers() {
         let RData::TXT(txt) = &record.data else {
             continue;
@@ -172,11 +179,35 @@ pub async fn fetch_dns_txt(domain: &str) -> Result<Option<DnsTxtRecord>, Error> 
             .map(|chunk| String::from_utf8_lossy(chunk).into_owned())
             .collect::<Vec<_>>()
             .join("");
-        if joined.contains("v=schemapin1") {
-            return parse_txt_record(&joined).map(Some);
+        values.push(joined);
+    }
+    select_txt_record(&values)
+}
+
+/// Return the first record that [`parse_txt_record`] accepts.
+///
+/// Every record is offered to the parser, so the selection accepts exactly
+/// what the parser accepts (`v = schemapin1`, `V=schemapin1`, ...). When no
+/// record parses, the parse error of the first record that mentions
+/// `schemapin` is returned (a malformed SchemaPin record is an error, not an
+/// absent one); unrelated TXT records are ignored.
+#[cfg(any(feature = "dns", test))]
+fn select_txt_record(values: &[String]) -> Result<Option<DnsTxtRecord>, Error> {
+    let mut first_err: Option<Error> = None;
+    for value in values {
+        match parse_txt_record(value) {
+            Ok(record) => return Ok(Some(record)),
+            Err(e) => {
+                if first_err.is_none() && value.to_lowercase().contains("schemapin") {
+                    first_err = Some(e);
+                }
+            }
         }
     }
-    Ok(None)
+    match first_err {
+        Some(e) => Err(e),
+        None => Ok(None),
+    }
 }
 
 #[cfg(test)]
@@ -184,6 +215,34 @@ mod tests {
     use super::*;
     use crate::crypto::generate_key_pair;
     use crate::discovery::build_well_known_response;
+
+    #[test]
+    fn test_select_accepts_everything_the_parser_accepts() {
+        let other = "google-site-verification=abc".to_string();
+        for form in [
+            "v = schemapin1; fp = sha256:abc",
+            "V=schemapin1; FP=sha256:abc",
+            "fp=sha256:abc;v=schemapin1",
+        ] {
+            assert!(parse_txt_record(form).is_ok(), "parser rejects {form}");
+            let selected = select_txt_record(&[other.clone(), form.to_string()]).unwrap();
+            assert_eq!(selected.unwrap().fingerprint, "sha256:abc", "{form}");
+        }
+        // Unrelated records only: absent.
+        assert!(select_txt_record(std::slice::from_ref(&other))
+            .unwrap()
+            .is_none());
+        assert!(select_txt_record(&[]).unwrap().is_none());
+        // A malformed SchemaPin record is an error, not an absent record.
+        assert!(select_txt_record(&[other, "v=schemapin1; kid=x".to_string()]).is_err());
+        // A later valid record wins over an earlier malformed one.
+        let selected = select_txt_record(&[
+            "v=schemapin9; fp=sha256:abc".to_string(),
+            "v=schemapin1; fp=sha256:def".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(selected.unwrap().fingerprint, "sha256:def");
+    }
 
     #[test]
     fn test_parse_full_record() {

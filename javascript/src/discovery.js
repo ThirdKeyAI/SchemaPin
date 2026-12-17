@@ -3,7 +3,7 @@
  */
 
 import { KeyManager } from './crypto.js';
-import { InvalidDomainError, validateDomain } from './domain.js';
+import { InvalidDomainError, validateDomain, validateRevocationEndpoint } from './domain.js';
 import { checkRevocation, fetchRevocationDocument, RevocationFetchError } from './revocation.js';
 import { DEFAULT_TIMEOUT_MS, fetchJson } from './transport.js';
 
@@ -140,7 +140,8 @@ export class PublicKeyDiscovery {
      * Consults both the inline `revoked_keys` list and, when the discovery
      * document declares one, the standalone `revocation_endpoint`. If either
      * cannot be fetched the key is treated as not validated and `false` is
-     * returned, unless `allowUnreachable` is true.
+     * returned, unless `allowUnreachable` is true. A `revocation_endpoint`
+     * that is not on `domain` or a subdomain of it always yields `false`.
      *
      * @param {string} publicKeyPem - PEM-encoded public key string
      * @param {string} domain - Tool provider domain
@@ -157,7 +158,19 @@ export class PublicKeyDiscovery {
             return false;
         }
         const endpoint = wellKnown.revocation_endpoint;
-        if (endpoint) {
+        if (endpoint !== null && endpoint !== undefined && endpoint !== '') {
+            // An endpoint that is not an https URL on the discovery domain
+            // (or a subdomain) is never fetched, and is not covered by
+            // allowUnreachable: the discovery document itself is invalid.
+            try {
+                const host = new URL(this.constructWellKnownUrl(domain)).hostname;
+                validateRevocationEndpoint(endpoint, host);
+            } catch (e) {
+                if (e instanceof InvalidDomainError) {
+                    return false;
+                }
+                throw e;
+            }
             let doc;
             try {
                 doc = await fetchRevocationDocument(endpoint, timeout);

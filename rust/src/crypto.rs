@@ -3,10 +3,10 @@
 use base64::{engine::general_purpose, Engine as _};
 use p256::{
     ecdsa::{signature::Signer, signature::Verifier, Signature, SigningKey, VerifyingKey},
+    elliptic_curve::Generate,
     pkcs8::{spki, DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey},
     PublicKey, SecretKey,
 };
-use rand::rngs::OsRng;
 use sha2::{Digest, Sha256};
 use std::error::Error as StdError;
 use std::fmt;
@@ -78,10 +78,8 @@ pub struct KeyPair {
 ///
 /// Returns an error if key generation fails.
 pub fn generate_key_pair() -> Result<KeyPair, Error> {
-    let mut rng = OsRng;
-
     // Generate a P-256 (secp256r1) ECDSA key pair
-    let secret_key = SecretKey::random(&mut rng);
+    let secret_key = SecretKey::try_generate().map_err(|e| Error::Ecdsa(e.to_string()))?;
     let public_key = secret_key.public_key();
 
     // Export to PEM format using PKCS#8
@@ -167,6 +165,10 @@ pub fn verify_signature(public_key_pem: &str, data: &[u8], signature: &str) -> R
 ///
 /// SHA-256 hash of the public key as a hexadecimal string prefixed with "sha256:".
 ///
+/// The hash is taken over the key re-encoded as an uncompressed-point
+/// SubjectPublicKeyInfo, so a compressed-point PEM yields the same fingerprint
+/// as the uncompressed encoding of the same key (spec section 10).
+///
 /// # Errors
 ///
 /// Returns an error if the public key format is invalid.
@@ -191,8 +193,7 @@ pub struct KeyManager;
 impl KeyManager {
     /// Generate new ECDSA P-256 key pair.
     pub fn generate_keypair() -> Result<(SecretKey, PublicKey), Error> {
-        let mut rng = OsRng;
-        let secret_key = SecretKey::random(&mut rng);
+        let secret_key = SecretKey::try_generate().map_err(|e| Error::Ecdsa(e.to_string()))?;
         let public_key = secret_key.public_key();
         Ok((secret_key, public_key))
     }

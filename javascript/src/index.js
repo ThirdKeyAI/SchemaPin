@@ -3,7 +3,7 @@
  */
 
 export { SchemaPinCore, CanonicalizationError, compareCodePoints } from './core.js';
-export { InvalidDomainError, validateDomain, isValidDomain } from './domain.js';
+export { InvalidDomainError, validateDomain, isValidDomain, validateRevocationEndpoint } from './domain.js';
 export { TransportError, fetchJson, requireHttps, MAX_RESPONSE_BYTES } from './transport.js';
 export { KeyManager, SignatureManager } from './crypto.js';
 export { PublicKeyDiscovery } from './discovery.js';
@@ -21,7 +21,8 @@ export {
     UserDecision,
     KeyInfo,
     PromptContext,
-    InteractiveHandler
+    InteractiveHandler,
+    sanitizeForDisplay
 } from './interactive.js';
 
 // v1.2.0 new modules
@@ -43,6 +44,9 @@ export {
     // v1.4: A2A trust-bundle distribution
     BUNDLE_VERSION_SIGNED,
     BUNDLE_AUTHORITY_PIN_DOMAIN,
+    BUNDLE_SIGNED_AT_FUTURE_SKEW_SECONDS,
+    normalizeBundledDiscovery,
+    normalizeBundledRevocation,
     signTrustBundle,
     verifyTrustBundle,
     seedBundleAuthority,
@@ -89,6 +93,9 @@ export {
     SIGNATURE_FILENAME,
     SCHEMAPIN_VERSION,
     SCHEMAPIN_VERSION_LEGACY,
+    MAX_SKILL_FILES,
+    MAX_SKILL_TOTAL_BYTES,
+    MAX_SIGNATURE_FILE_BYTES,
     SkillCanonicalizationError,
     ChainError,
     verifyChain,
@@ -116,4 +123,4 @@ export {
     fetchDnsTxt
 } from './dns.js';
 
-export const version = '1.4.0-alpha.1';
+export const version = '2.0.0';

@@ -8,7 +8,7 @@ and safely exchanged between agents over A2A. See
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from .revocation import RevocationDocument
 
@@ -23,12 +23,12 @@ class BundleAuthority:
     kid: str
     public_key_pem: str
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Serialize to dictionary."""
         return {"kid": self.kid, "public_key_pem": self.public_key_pem}
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> "BundleAuthority":
+    def from_dict(cls, data: dict[str, Any]) -> "BundleAuthority":
         """Deserialize from dictionary."""
         return cls(kid=data["kid"], public_key_pem=data["public_key_pem"])
 
@@ -39,16 +39,16 @@ class SchemaPinTrustBundle:
 
     schemapin_bundle_version: str
     created_at: str
-    documents: List[Dict[str, Any]] = field(default_factory=list)
-    revocations: List[RevocationDocument] = field(default_factory=list)
+    documents: list[dict[str, Any]] = field(default_factory=list)
+    revocations: list[RevocationDocument] = field(default_factory=list)
     # (v1.4) Optional bundle-distribution fields. Present on signed bundles;
     # omitted entirely (not serialized) on unsigned bundles.
-    bundle_authority: Optional[BundleAuthority] = None
-    signed_at: Optional[str] = None
-    expires_at: Optional[str] = None
-    signature: Optional[str] = None
+    bundle_authority: BundleAuthority | None = None
+    signed_at: str | None = None
+    expires_at: str | None = None
+    signature: str | None = None
 
-    def find_discovery(self, domain: str) -> Optional[Dict[str, Any]]:
+    def find_discovery(self, domain: str) -> dict[str, Any] | None:
         """Find a discovery document for a domain.
 
         Returns the well-known fields (without the 'domain' key) or None.
@@ -59,20 +59,20 @@ class SchemaPinTrustBundle:
                 return result
         return None
 
-    def find_revocation(self, domain: str) -> Optional[RevocationDocument]:
+    def find_revocation(self, domain: str) -> RevocationDocument | None:
         """Find a revocation document for a domain."""
         for rev in self.revocations:
             if rev.domain == domain:
                 return rev
         return None
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Serialize to dictionary with flattened BundledDiscovery format.
 
         Optional v1.4 distribution fields are only included when present, so
         unsigned bundles serialize identically to the pre-v1.4 wire format.
         """
-        d: Dict[str, Any] = {
+        d: dict[str, Any] = {
             "schemapin_bundle_version": self.schemapin_bundle_version,
             "created_at": self.created_at,
             "documents": self.documents,
@@ -89,7 +89,7 @@ class SchemaPinTrustBundle:
         return d
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> "SchemaPinTrustBundle":
+    def from_dict(cls, data: dict[str, Any]) -> "SchemaPinTrustBundle":
         """Deserialize from dictionary."""
         ba = data.get("bundle_authority")
         return cls(
@@ -113,8 +113,8 @@ class SchemaPinTrustBundle:
 
 
 def create_bundled_discovery(
-    domain: str, well_known: Dict[str, Any]
-) -> Dict[str, Any]:
+    domain: str, well_known: dict[str, Any]
+) -> dict[str, Any]:
     """Create a flattened BundledDiscovery entry.
 
     Merges domain with well-known fields at the same level.

@@ -134,10 +134,16 @@ export function txtRecordName(domain) {
  * - `{ version, kid, fingerprint }` - record present and parseable
  * - `null` - no `_schemapin` TXT record exists for the domain
  *
- * Throws on other resolution errors. Multiple matching TXT chunks are joined
- * per RFC 1464 (concatenation in emit order). Multiple separate TXT records
- * at the same name are not supported - the first valid `v=schemapin1` record
- * wins.
+ * Throws on other resolution errors, and when a SchemaPin record exists but
+ * is malformed. Multiple TXT chunks are joined per RFC 1464 (concatenation
+ * in emit order). When several TXT records exist at the same name, the first
+ * one that {@link parseTxtRecord} accepts wins.
+ *
+ * A `null` return means the cross-check DID NOT RUN, not that it passed: an
+ * attacker who can suppress or strip the TXT answer gets the same result.
+ * Callers that require DNS anchoring MUST treat `null` as a verification
+ * failure. Nothing in this module or in the resolvers calls `fetchDnsTxt`
+ * implicitly.
  *
  * @param {string} domain - Tool domain
  * @returns {Promise<DnsTxtRecord|null>}
@@ -156,13 +162,36 @@ export async function fetchDnsTxt(domain) {
         throw new Error(`DNS TXT lookup failed for ${name}: ${err.message ?? err}`);
     }
 
-    for (const chunks of records) {
-        // RFC 1464: a single TXT record may be split across multiple
-        // <character-strings>; node returns these as inner string arrays.
-        const joined = chunks.join('');
-        if (joined.includes('v=schemapin1')) {
-            return parseTxtRecord(joined);
+    // RFC 1464: a single TXT record may be split across multiple
+    // <character-strings>; node returns these as inner string arrays.
+    return selectTxtRecord(records.map((chunks) => chunks.join('')));
+}
+
+/**
+ * Return the first record that {@link parseTxtRecord} accepts, or `null`.
+ *
+ * Every record is offered to the parser, so the selection accepts exactly
+ * what the parser accepts (`v = schemapin1`, `V=schemapin1`, ...). When no
+ * record parses, the parse error of the first record that mentions
+ * `schemapin` is thrown (a malformed SchemaPin record is an error, not an
+ * absent one); unrelated TXT records are ignored.
+ *
+ * @param {string[]} records - Joined TXT record values
+ * @returns {DnsTxtRecord|null}
+ */
+export function selectTxtRecord(records) {
+    let firstError = null;
+    for (const record of records) {
+        try {
+            return parseTxtRecord(record);
+        } catch (err) {
+            if (firstError === null && record.toLowerCase().includes('schemapin')) {
+                firstError = err;
+            }
         }
+    }
+    if (firstError !== null) {
+        throw firstError;
     }
     return null;
 }

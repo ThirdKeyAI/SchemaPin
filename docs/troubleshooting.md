@@ -228,6 +228,14 @@ sign_skill("./my-skill/", private_key_pem, "example.com")
 # Creates ./my-skill/.schemapin.sig
 ```
 
+### Legacy Signature Rejected
+
+**Problem:** Verification fails with `SIGNATURE_INVALID` and the message `legacy schemapin_version "1.3" skill signatures are not accepted by default`.
+
+**Cause:** The `.schemapin.sig` was written by a pre-1.4 signer. That format signs only the root hash, and the version field that selects it is unsigned, so verifiers no longer accept it implicitly.
+
+**Solution:** Re-sign the skill with a current SDK (this writes a `1.4` document). If you cannot re-sign yet, opt in explicitly — `allow_legacy_signatures=True` (Python), the trailing `allowLegacySignatures` argument (JavaScript), `AllowLegacySignatures: true` (Go), `allow_legacy_signatures: true` (Rust) or `--allow-legacy-signatures` on the Python verify CLI — and treat the `legacy_signature_format` warning as a prompt to migrate.
+
 ### Tampered Files Detected
 
 **Problem:** Verification fails because files have changed since signing.

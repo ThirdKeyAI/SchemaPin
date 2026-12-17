@@ -162,7 +162,7 @@ func (r *VerificationResult) WithExpirationCheck(expiresAt string) *Verification
 //   - A timestamp more than ExpirationSkewSeconds in the past fails with
 //     ErrSignatureExpired and sets Expired. With allowExpired the result stays
 //     Valid but is marked Expired and carries a WarningSignatureExpired
-//     warning (the pre-1.4.0 "degraded, not failed" behavior).
+//     warning (the 1.4.0 alphas' "degraded, not failed" behavior).
 //   - A future timestamp just records ExpiresAt.
 //
 // The receiver may be nil; in that case it is returned unchanged.
@@ -523,6 +523,9 @@ type ResolverOptions struct {
 	// AllowExpired accepts expired skill signatures (degraded) instead of
 	// failing with ErrSignatureExpired. Ignored for schema signatures.
 	AllowExpired bool
+	// AllowLegacySignatures accepts legacy schemapin_version "1.3" skill
+	// signatures (off by default). Ignored for schema signatures.
+	AllowLegacySignatures bool
 }
 
 // VerifySchemaWithResolverOptions is VerifySchemaWithResolver with explicit
@@ -578,20 +581,20 @@ func VerifySchemaWithResolverOptions(
 //
 // Wraps VerifySchemaOfflineWithCanonicalization with an A2A scope check:
 //
-//  1. Reject when context.DelegationDepth > A2AMaxDelegationDepth.
-//     Surfaces as ErrA2AScopeViolation.
-//  2. Run the standard 7-step verification. If it fails, return that
-//     result unchanged.
-//  3. Reject when context.TrustedDomains is non-empty and domain is not
-//     allowed by it. Surfaces as ErrA2AScopeViolation.
+//  1. Reject a nil context and context.DelegationDepth >
+//     A2AMaxDelegationDepth. Surfaces as ErrA2AScopeViolation.
+//  2. Reject when context.TrustedDomains is non-nil and domain is not
+//     allowed by it (nil is unrestricted; a non-nil empty slice allows
+//     nothing). Surfaces as ErrA2AScopeViolation.
+//  3. Run the standard 7-step verification and return its result.
 //
-// On success the returned VerificationResult is the result from step 2
-// unchanged — A2A context does not modify the cryptographic outcome, only
-// the policy outcome.
+// Both scope checks run before verification so that a key for an
+// out-of-scope provider is never pinned. A2A context does not modify the
+// cryptographic outcome, only the policy outcome.
 func VerifySchemaForA2A(
 	schema map[string]interface{},
 	signatureB64 string,
-	domain string,
+	domainName string,
 	toolID string,
 	disc *discovery.WellKnownResponse,
 	rev *revocation.RevocationDocument,
@@ -599,10 +602,18 @@ func VerifySchemaForA2A(
 	context *A2AVerificationContext,
 	canonicalization string,
 ) *VerificationResult {
-	if context != nil && context.DelegationDepth > A2AMaxDelegationDepth {
+	if context == nil {
+		return &VerificationResult{
+			Valid:        false,
+			Domain:       domainName,
+			ErrorCode:    ErrA2AScopeViolation,
+			ErrorMessage: "A2A verification context is required",
+		}
+	}
+	if context.DelegationDepth > A2AMaxDelegationDepth {
 		return &VerificationResult{
 			Valid:     false,
-			Domain:    domain,
+			Domain:    domainName,
 			ErrorCode: ErrA2AScopeViolation,
 			ErrorMessage: fmt.Sprintf(
 				"A2A delegation_depth %d exceeds cap of %d",
@@ -611,28 +622,30 @@ func VerifySchemaForA2A(
 		}
 	}
 
-	result := VerifySchemaOfflineWithCanonicalization(
-		schema, signatureB64, domain, toolID, disc, rev, pinStore, canonicalization,
-	)
-	if !result.Valid {
-		return result
+	// The scope check runs before verification so that a key for an
+	// out-of-scope provider is never pinned.
+	normalized, err := domain.ValidateDomain(domainName)
+	if err != nil {
+		return &VerificationResult{
+			Valid:        false,
+			Domain:       domainName,
+			ErrorCode:    ErrDomainInvalid,
+			ErrorMessage: err.Error(),
+		}
 	}
-
-	var trusted []string
-	if context != nil {
-		trusted = context.TrustedDomains
-	}
-	if !A2AAllows(trusted, domain) {
+	if !A2AAllows(context.TrustedDomains, normalized) {
 		return &VerificationResult{
 			Valid:     false,
-			Domain:    domain,
+			Domain:    normalized,
 			ErrorCode: ErrA2AScopeViolation,
 			ErrorMessage: fmt.Sprintf(
 				"Provider domain '%s' not in caller's A2A trusted_domains scope",
-				domain,
+				normalized,
 			),
 		}
 	}
 
-	return result
+	return VerifySchemaOfflineWithCanonicalization(
+		schema, signatureB64, normalized, toolID, disc, rev, pinStore, canonicalization,
+	)
 }

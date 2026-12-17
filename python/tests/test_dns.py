@@ -1,13 +1,14 @@
 """Tests for DNS TXT cross-verification (v1.4)."""
 
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any
 
 import pytest
 
 from schemapin.crypto import KeyManager
 from schemapin.dns import (
     DnsTxtRecord,
+    _select_txt_record,
     parse_txt_record,
     txt_record_name,
     verify_dns_match,
@@ -20,7 +21,7 @@ from schemapin.verification import ErrorCode
 # ---------------------------------------------------------------------------
 
 
-def _make_keypair() -> Tuple[str, str]:
+def _make_keypair() -> tuple[str, str]:
     """Generate an ECDSA P-256 keypair and return (private_pem, public_pem)."""
     priv, pub = KeyManager.generate_keypair()
     return (
@@ -29,7 +30,7 @@ def _make_keypair() -> Tuple[str, str]:
     )
 
 
-def _create_skill_dir(base_path: Path, files: Dict[str, str]) -> Path:
+def _create_skill_dir(base_path: Path, files: dict[str, str]) -> Path:
     for rel, content in files.items():
         p = base_path / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -37,7 +38,7 @@ def _create_skill_dir(base_path: Path, files: Dict[str, str]) -> Path:
     return base_path
 
 
-def _discovery(pub_pem: str) -> Dict[str, Any]:
+def _discovery(pub_pem: str) -> dict[str, Any]:
     return {
         "schema_version": "1.4",
         "developer_name": "Test Dev",
@@ -288,3 +289,36 @@ class TestFetchDnsTxtImportError:
             ]:
                 del sys.modules[cached]
             importlib.reload(importlib.import_module("schemapin.dns"))
+
+
+class TestSelectTxtRecord:
+    """The record pre-selection accepts exactly what the parser accepts."""
+
+    OTHER = "google-site-verification=abc"
+
+    @pytest.mark.parametrize(
+        "form",
+        [
+            "v = schemapin1; fp = sha256:abc",
+            "V=schemapin1; FP=sha256:abc",
+            "fp=sha256:abc;v=schemapin1",
+        ],
+    )
+    def test_accepts_everything_the_parser_accepts(self, form: str) -> None:
+        assert parse_txt_record(form).fingerprint == "sha256:abc"
+        selected = _select_txt_record([self.OTHER, form])
+        assert selected is not None and selected.fingerprint == "sha256:abc"
+
+    def test_unrelated_records_are_absent(self) -> None:
+        assert _select_txt_record([self.OTHER]) is None
+        assert _select_txt_record([]) is None
+
+    def test_malformed_schemapin_record_is_an_error(self) -> None:
+        with pytest.raises(ValueError):
+            _select_txt_record([self.OTHER, "v=schemapin1; kid=x"])
+
+    def test_later_valid_record_wins(self) -> None:
+        selected = _select_txt_record(
+            ["v=schemapin9; fp=sha256:abc", "v=schemapin1; fp=sha256:def"]
+        )
+        assert selected is not None and selected.fingerprint == "sha256:def"

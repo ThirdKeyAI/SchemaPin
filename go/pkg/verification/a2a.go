@@ -12,18 +12,24 @@ package verification
 //
 // AllowedDomains convention
 //
-// The allow-list semantics follow AgentPin v0.3 exactly:
+// The allow-list is a tri-state, mirroring AgentPin v0.4 (§4.11):
 //
-//	An empty TrustedDomains list means UNRESTRICTED — all domains trusted.
-//	This is the opposite of the naïve set-theoretic interpretation but
-//	matches v1.3 behaviour where an *omitted* allowed_domains field allowed
-//	all domains.
+//   - A nil slice (field absent on the wire) means UNRESTRICTED: all
+//     domains trusted.
+//   - A non-nil slice means RESTRICTED to the listed entries, so a non-nil
+//     empty slice ([]string{}) allows NOTHING.
+//
+// Keeping the two apart is what makes A2AIntersect safe: two disjoint
+// allow-lists intersect to a non-nil empty slice, which denies every
+// domain. Code that builds a list with append on a nil slice and adds no
+// entries produces nil (unrestricted); start from []string{} when the list
+// is meant to be a restriction.
 //
 // SchemaPin re-implements these helpers locally rather than depending on
 // the agentpin Go module — keeping SchemaPin self-contained and avoiding a
 // circular trust-stack dependency. Callers who *do* depend on both modules
-// can pass the result of agentpin's intersection helper directly into
-// TrustedDomains — the wire and in-memory shapes are identical.
+// can pass the wire form of agentpin's intersection (nil or a list)
+// directly into TrustedDomains.
 
 // A2AMaxDelegationDepth is the maximum A2A delegation depth allowed by
 // this verifier (v1.4 alpha.3).
@@ -51,9 +57,9 @@ type A2AVerificationContext struct {
 	// Informational; the scope check uses TrustedDomains vs. provider domain.
 	OriginatingDomain string
 
-	// TrustedDomains is the caller-trusted domain allow-list. Uses the
-	// AgentPin convention: an empty slice means UNRESTRICTED (all domains
-	// trusted), not "deny-all".
+	// TrustedDomains is the caller-trusted domain allow-list. nil means
+	// UNRESTRICTED (all domains trusted); a non-nil slice restricts to its
+	// entries, so a non-nil empty slice allows nothing.
 	TrustedDomains []string
 }
 
@@ -72,18 +78,19 @@ func NewUnrestrictedA2AContext(callerAgentID string) *A2AVerificationContext {
 // re-implements the helpers locally rather than linking the agentpin Go
 // module. Update both projects in lockstep if the convention ever changes.
 
-// A2AIsUnrestricted returns true when list is empty (no restriction).
+// A2AIsUnrestricted returns true when list is nil (no restriction). A
+// non-nil empty slice is NOT unrestricted: it allows nothing.
 func A2AIsUnrestricted(list []string) bool {
-	return len(list) == 0
+	return list == nil
 }
 
 // A2AAllows returns true when domain is permitted under list.
 //
-// An empty list allows everything. A non-empty list allows domain when it
+// A nil list allows everything. A non-nil list allows domain when it
 // exactly matches an entry OR matches one of the entry's wildcard
-// patterns. Pattern matching follows AgentPin spec §5.5: a leading "*."
-// matches any subdomain (e.g. "*.client.com" matches "api.client.com" but
-// NOT "client.com" itself).
+// patterns; a non-nil empty list allows nothing. Pattern matching follows
+// AgentPin spec §5.5: a leading "*." matches any subdomain (e.g.
+// "*.client.com" matches "api.client.com" but NOT "client.com" itself).
 func A2AAllows(list []string, domain string) bool {
 	if A2AIsUnrestricted(list) {
 		return true
@@ -96,39 +103,39 @@ func A2AAllows(list []string, domain string) bool {
 	return false
 }
 
-// A2AIntersect returns the intersection of two allow-lists, honouring the
-// empty-is-unrestricted convention.
+// A2AIntersect returns the intersection of two allow-lists.
 //
 //   - unrestricted ∩ X = X
 //   - X ∩ unrestricted = X
-//   - Otherwise: literal set intersection (string equality; no wildcard
-//     expansion), preserving the order of lhs.
+//   - Otherwise: every entry of either side that the other side allows
+//     (pattern-aware, so "*.a.com" ∩ "api.a.com" = "api.a.com"), entries
+//     of lhs first, without duplicates.
 //
-// An intersection that yields an empty slice from two non-empty inputs is
-// *re-interpreted as unrestricted* under the same convention — see AgentPin
-// spec §4.11.4. Callers needing to distinguish "intentionally restricted to
-// nothing" from "no restriction" must track that outside the slice.
+// Two restricted lists with no overlap intersect to a non-nil empty slice,
+// which allows nothing. It is never re-interpreted as unrestricted; nil is
+// returned only when both inputs are nil.
 func A2AIntersect(lhs, rhs []string) []string {
 	if A2AIsUnrestricted(lhs) {
-		out := make([]string, len(rhs))
-		copy(out, rhs)
-		return out
+		if A2AIsUnrestricted(rhs) {
+			return nil
+		}
+		return append([]string{}, rhs...)
 	}
 	if A2AIsUnrestricted(rhs) {
-		out := make([]string, len(lhs))
-		copy(out, lhs)
-		return out
-	}
-	rhsSet := make(map[string]struct{}, len(rhs))
-	for _, d := range rhs {
-		rhsSet[d] = struct{}{}
+		return append([]string{}, lhs...)
 	}
 	out := make([]string, 0)
-	for _, d := range lhs {
-		if _, ok := rhsSet[d]; ok {
-			out = append(out, d)
+	seen := make(map[string]struct{})
+	add := func(entries, other []string) {
+		for _, d := range entries {
+			if _, dup := seen[d]; !dup && A2AAllows(other, d) {
+				seen[d] = struct{}{}
+				out = append(out, d)
+			}
 		}
 	}
+	add(lhs, rhs)
+	add(rhs, lhs)
 	return out
 }
 

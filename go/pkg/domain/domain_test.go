@@ -46,3 +46,57 @@ func TestInvalidDomains(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateRevocationEndpoint(t *testing.T) {
+	good := []string{
+		"https://example.com/revocations.json",
+		"https://EXAMPLE.com/revocations.json",
+		"https://revocations.example.com/r.json",
+		"https://a.b.example.com:8443/r.json?x=1#frag",
+		"https://example.com",
+	}
+	for _, endpoint := range good {
+		if err := ValidateRevocationEndpoint(endpoint, "Example.com"); err != nil {
+			t.Errorf("%q must be accepted: %v", endpoint, err)
+		}
+	}
+	bad := []string{
+		"",
+		"http://example.com/r.json",
+		"HTTPS://example.com/r.json",
+		"https://evil.com/r.json",
+		"https://example.com.evil.com/r.json",
+		"https://notexample.com/r.json",
+		"https://evil.com/example.com",
+		"https://evil.com?.example.com",
+		"https://evil.com#.example.com",
+		"https://user@example.com/r.json",
+		"https://example.com@evil.com/r.json",
+		"https://evil.com\\@example.com/r.json",
+		"https://example.com\\.evil.com/r.json",
+		"https://example.com /r.json",
+		"https://example.com/r.json\n",
+		"https://example.com/\tr.json",
+		"https://example.com/r\x7f.json",
+		"https://example.com:/r.json",
+		"https://example.com:123456/r.json",
+		"https://example.com:80a/r.json",
+		"https://[::1]/r.json",
+		"https://127.0.0.1/r.json",
+		"https://localhost/r.json",
+		"https:///r.json",
+		"https://example.com./r.json",
+		"https://com/r.json",
+	}
+	for _, endpoint := range bad {
+		err := ValidateRevocationEndpoint(endpoint, "example.com")
+		if err == nil {
+			t.Errorf("%q must be rejected", endpoint)
+		} else if !errors.Is(err, ErrInvalidDomain) {
+			t.Errorf("%q: error must wrap ErrInvalidDomain: %v", endpoint, err)
+		}
+	}
+	if err := ValidateRevocationEndpoint("https://example.com/r.json", "not a domain"); err == nil {
+		t.Error("an invalid discovery domain must be rejected")
+	}
+}

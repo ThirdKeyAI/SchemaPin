@@ -27,12 +27,13 @@ from schemapin import (
 
 
 class TestAllowedDomainsHelpers:
-    def test_empty_is_unrestricted(self) -> None:
-        assert a2a_is_unrestricted([])
+    def test_none_is_unrestricted_empty_list_is_not(self) -> None:
         assert a2a_is_unrestricted(None)
+        assert not a2a_is_unrestricted([])
 
-    def test_unrestricted_allows_anything(self) -> None:
-        assert a2a_allows([], "literally-anything")
+    def test_unrestricted_allows_anything_empty_list_allows_nothing(self) -> None:
+        assert a2a_allows(None, "literally-anything")
+        assert not a2a_allows([], "example.com")
 
     def test_restricted_filters(self) -> None:
         ad = ["api.client.com", "*.partner.com"]
@@ -42,8 +43,9 @@ class TestAllowedDomainsHelpers:
         assert not a2a_allows(ad, "evil.example.com")
 
     def test_intersect_with_unrestricted_returns_other(self) -> None:
-        assert a2a_intersect([], ["a.com", "b.com"]) == ["a.com", "b.com"]
-        assert a2a_intersect(["a.com", "b.com"], []) == ["a.com", "b.com"]
+        assert a2a_intersect(None, ["a.com", "b.com"]) == ["a.com", "b.com"]
+        assert a2a_intersect(["a.com", "b.com"], None) == ["a.com", "b.com"]
+        assert a2a_intersect(None, None) is None
 
     def test_intersect_overlap(self) -> None:
         assert a2a_intersect(["a.com", "b.com", "c.com"], ["b.com", "c.com", "d.com"]) == [
@@ -51,12 +53,18 @@ class TestAllowedDomainsHelpers:
             "c.com",
         ]
 
-    def test_intersect_empty_overlap_is_unrestricted_per_spec(self) -> None:
-        # AgentPin spec §4.11.4 edge case: disjoint non-empty allow-lists
-        # intersect to []. Under the convention that's "unrestricted".
+    def test_intersect_of_disjoint_lists_allows_nothing(self) -> None:
         result = a2a_intersect(["a.com"], ["b.com"])
         assert result == []
-        assert a2a_is_unrestricted(result)
+        assert not a2a_is_unrestricted(result)
+        assert not a2a_allows(result, "a.com")
+        assert not a2a_allows(result, "b.com")
+        assert not a2a_allows(result, "anything.example")
+
+    def test_intersect_is_wildcard_aware(self) -> None:
+        assert a2a_intersect(["*.a.com"], ["api.a.com", "other.com"]) == ["api.a.com"]
+        assert a2a_intersect(["api.a.com", "other.com"], ["*.a.com"]) == ["api.a.com"]
+        assert a2a_intersect(["*.a.com"], ["*.b.a.com"]) == ["*.b.a.com"]
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -165,7 +173,7 @@ def _ctx(trusted, depth=0):
         caller_agent_id="urn:agentpin:caller.com:test",
         delegation_depth=depth,
         originating_domain="caller.com",
-        trusted_domains=list(trusted),
+        trusted_domains=None if trusted is None else list(trusted),
     )
 
 
@@ -179,7 +187,7 @@ class TestVerifySchemaForA2A:
             signed_schema["discovery"],
             None,
             KeyPinStore(),
-            _ctx([]),
+            _ctx(None),
         )
         assert result.valid, result
 
@@ -210,6 +218,20 @@ class TestVerifySchemaForA2A:
         assert not result.valid
         assert result.error_code == ErrorCode.A2A_SCOPE_VIOLATION
 
+    def test_disjoint_intersection_rejects_every_provider(self, signed_schema) -> None:
+        result = verify_schema_for_a2a(
+            signed_schema["schema"],
+            signed_schema["signature"],
+            "example.com",
+            "calculate_sum",
+            signed_schema["discovery"],
+            None,
+            KeyPinStore(),
+            _ctx(a2a_intersect(["a.com"], ["example.com"])),
+        )
+        assert not result.valid
+        assert result.error_code == ErrorCode.A2A_SCOPE_VIOLATION
+
     def test_delegation_depth_cap_enforced(self, signed_schema) -> None:
         result = verify_schema_for_a2a(
             signed_schema["schema"],
@@ -219,7 +241,7 @@ class TestVerifySchemaForA2A:
             signed_schema["discovery"],
             None,
             KeyPinStore(),
-            _ctx([], depth=A2A_MAX_DELEGATION_DEPTH + 1),
+            _ctx(None, depth=A2A_MAX_DELEGATION_DEPTH + 1),
         )
         assert not result.valid
         assert result.error_code == ErrorCode.A2A_SCOPE_VIOLATION
@@ -233,7 +255,7 @@ class TestVerifySchemaForA2A:
             signed_schema["discovery"],
             None,
             KeyPinStore(),
-            _ctx([]),
+            _ctx(None),
         )
         assert not result.valid
         # The cryptographic failure is what surfaces, not A2A_SCOPE_VIOLATION
@@ -248,7 +270,7 @@ class TestVerifySchemaForA2A:
             signed_schema["discovery"],
             None,
             KeyPinStore(),
-            _ctx([]),
+            _ctx(None),
             canonicalization="schemapin-v999",
         )
         assert not result.valid

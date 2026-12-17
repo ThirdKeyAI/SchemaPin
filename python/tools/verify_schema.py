@@ -5,29 +5,45 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from schemapin.core import SchemaPinCore
 from schemapin.crypto import KeyManager, SignatureManager
 from schemapin.discovery import PublicKeyDiscovery
+from schemapin.domain import (
+    InvalidDomainError,
+    validate_domain,
+    validate_revocation_endpoint,
+)
+from schemapin.pinning import KeyPinning, PinningPolicy
+from schemapin.resolver import SchemaResolver, WellKnownResolver
+from schemapin.revocation import (
+    RevocationFetchError,
+    check_revocation,
+    fetch_revocation_document,
+)
 from schemapin.skill import SkillSigner
 from schemapin.utils import SchemaVerificationWorkflow
 
 
-def load_signed_schema(schema_path: Path) -> Dict[str, Any]:
+def parse_signed_schema(text: str) -> dict[str, Any]:
+    """Parse a signed-schema envelope, rejecting duplicate object keys.
+
+    A lenient parser keeps the last of two duplicate keys, so the schema
+    that is verified could differ from the one another parser reads.
+    """
+    signed_schema = SchemaPinCore.parse_schema_json(text)
+    if not isinstance(signed_schema, dict) or not all(
+        field in signed_schema for field in ('schema', 'signature')
+    ):
+        raise ValueError("Invalid signed schema format - missing required fields")
+    return signed_schema
+
+
+def load_signed_schema(schema_path: Path) -> dict[str, Any]:
     """Load and validate signed schema from file."""
     try:
-        schema_data = schema_path.read_text()
-        signed_schema = json.loads(schema_data)
-
-        # Validate signed schema structure
-        required_fields = ['schema', 'signature']
-        if not all(field in signed_schema for field in required_fields):
-            raise ValueError("Invalid signed schema format - missing required fields")
-
-        return signed_schema
-    except json.JSONDecodeError as e:
-        raise ValueError(f"Invalid JSON in signed schema file: {e}")
+        return parse_signed_schema(schema_path.read_text())
     except Exception as e:
         raise ValueError(f"Failed to load signed schema from {schema_path}: {e}")
 
@@ -42,10 +58,10 @@ def load_public_key(key_path: Path) -> Any:
 
 
 def verify_with_public_key(
-    schema: Dict[str, Any],
+    schema: dict[str, Any],
     signature: str,
     public_key_path: Path
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Verify schema with provided public key."""
     public_key = load_public_key(public_key_path)
     schema_hash = SchemaPinCore.canonicalize_and_hash(schema)
@@ -64,51 +80,148 @@ def verify_with_public_key(
     }
 
 
-def verify_with_discovery(
-    schema: Dict[str, Any],
+def _key_not_revoked(public_key_pem: str, domain: str, well_known: dict[str, Any]) -> bool:
+    """Fail-closed revocation check against an already fetched discovery document."""
+    if PublicKeyDiscovery.check_key_revocation(
+        public_key_pem, well_known.get('revoked_keys', [])
+    ):
+        return False
+    endpoint = well_known.get('revocation_endpoint')
+    if endpoint is None or endpoint == "":
+        return True
+    try:
+        validate_revocation_endpoint(endpoint, domain)
+        doc = fetch_revocation_document(endpoint)
+        check_revocation(
+            doc, KeyManager.calculate_key_fingerprint_from_pem(public_key_pem)
+        )
+    except (RevocationFetchError, ValueError):
+        return False
+    return True
+
+
+def _verify_first_use_interactive(
+    workflow: SchemaVerificationWorkflow,
+    schema: dict[str, Any],
     signature: str,
     domain: str,
-    tool_id: Optional[str] = None,
-    pinning_db: Optional[str] = None,
+    tool_id: str,
+) -> dict[str, Any]:
+    """Prompt for a first-use key, then verify with (and pin) that same key.
+
+    The discovery document is fetched once: the key shown in the prompt is
+    the key the signature is checked against and the key that is pinned.
+    """
+    from schemapin.interactive import InteractivePinningManager, UserDecision
+
+    def failure(error: str) -> dict[str, Any]:
+        return {
+            'valid': False,
+            'pinned': False,
+            'first_use': True,
+            'error': error,
+            'verification_method': 'discovery_interactive',
+        }
+
+    well_known = PublicKeyDiscovery.fetch_well_known(domain)
+    public_key_pem = well_known.get('public_key_pem') if well_known else None
+    if not isinstance(public_key_pem, str) or not public_key_pem:
+        return failure('Could not discover public key')
+
+    developer_info = {
+        'developer_name': well_known.get('developer_name', 'Unknown'),
+        'schema_version': well_known.get('schema_version', '1.0'),
+        'contact': well_known.get('contact', ''),
+    }
+
+    if workflow.pinning.get_domain_policy(domain) == PinningPolicy.ALWAYS_TRUST:
+        decision = UserDecision.ACCEPT
+    else:
+        decision = InteractivePinningManager().prompt_first_time_key(
+            tool_id, domain, public_key_pem, developer_info
+        )
+
+    if decision == UserDecision.NEVER_TRUST:
+        workflow.pinning.set_domain_policy(domain, PinningPolicy.NEVER_TRUST)
+        return failure('User chose to never trust this domain')
+    if decision == UserDecision.ALWAYS_TRUST:
+        workflow.pinning.set_domain_policy(domain, PinningPolicy.ALWAYS_TRUST)
+        should_pin = True
+    elif decision == UserDecision.ACCEPT:
+        should_pin = True
+    elif decision == UserDecision.TEMPORARY_ACCEPT:
+        # Accept once: verify with the key, never pin it.
+        should_pin = False
+    else:
+        return failure('User rejected key')
+
+    if not _key_not_revoked(public_key_pem, domain, well_known):
+        return failure('Public key has been revoked or its status is unavailable')
+
+    try:
+        public_key = KeyManager.load_public_key_pem(public_key_pem)
+        schema_hash = SchemaPinCore.canonicalize_and_hash(schema)
+    except Exception as e:
+        return failure(str(e))
+    valid = SignatureManager.verify_schema_signature(schema_hash, signature, public_key)
+
+    pinned = False
+    if valid and should_pin:
+        developer_name = well_known.get('developer_name')
+        pinned = workflow.pinning.pin_key(
+            tool_id,
+            public_key_pem,
+            domain,
+            developer_name if isinstance(developer_name, str) else None,
+        )
+    return {
+        'valid': valid,
+        'pinned': pinned,
+        'first_use': True,
+        'error': None if valid else 'Signature verification failed',
+        'developer_info': developer_info,
+        'key_fingerprint': KeyManager.calculate_key_fingerprint(public_key),
+        'verification_method': 'discovery_interactive',
+    }
+
+
+def verify_with_discovery(
+    schema: dict[str, Any],
+    signature: str,
+    domain: str,
+    tool_id: str | None = None,
+    pinning_db: str | None = None,
     interactive: bool = False,
     auto_pin: bool = False
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Verify schema using discovery and optional pinning."""
     workflow = SchemaVerificationWorkflow(pinning_db)
 
     if interactive and tool_id:
-        # Use interactive pinning
-        from schemapin.interactive import InteractivePinningManager
-        interactive_manager = InteractivePinningManager()
+        method = 'discovery_interactive'
+        try:
+            domain = validate_domain(domain)
+        except InvalidDomainError as e:
+            return {
+                'valid': False,
+                'error': f'Invalid domain: {e}',
+                'verification_method': method,
+            }
 
-        # Check if key is already pinned
-        pinned_key = workflow.pinning.get_pinned_key(tool_id, domain)
+        if workflow.pinning.get_domain_policy(domain) == PinningPolicy.NEVER_TRUST:
+            return {
+                'valid': False,
+                'error': 'Domain is marked never-trust',
+                'verification_method': method,
+            }
 
-        if not pinned_key:
-            # First time - prompt user
-            discovery = PublicKeyDiscovery()
-            public_key_pem = discovery.get_public_key_pem(domain)
-            if not public_key_pem:
-                return {
-                    'valid': False,
-                    'error': 'Could not discover public key',
-                    'verification_method': 'discovery_interactive'
-                }
-
-            developer_info = discovery.get_developer_info(domain)
-            decision = interactive_manager.prompt_first_time_key(
-                tool_id, domain, public_key_pem, developer_info
+        if not workflow.pinning.get_pinned_key(tool_id, domain):
+            return _verify_first_use_interactive(
+                workflow, schema, signature, domain, tool_id
             )
 
-            from schemapin.interactive import UserDecision
-            if decision == UserDecision.ACCEPT:
-                auto_pin = True
-            elif decision == UserDecision.REJECT:
-                return {
-                    'valid': False,
-                    'error': 'User rejected key',
-                    'verification_method': 'discovery_interactive'
-                }
+        # A pin exists: verify against it and never pin anything new.
+        auto_pin = False
 
     # Use standard verification workflow
     result = workflow.verify_schema(
@@ -122,11 +235,91 @@ def verify_with_discovery(
     return result
 
 
+class _RecordingResolver(SchemaResolver):
+    """Wraps a resolver and remembers the discovery document it returned."""
+
+    def __init__(self, inner: SchemaResolver):
+        self._inner = inner
+        self.discovery: dict[str, Any] | None = None
+
+    def resolve_discovery(self, domain: str) -> dict[str, Any] | None:
+        self.discovery = self._inner.resolve_discovery(domain)
+        return self.discovery
+
+    def resolve_revocation(self, domain: str, discovery: dict[str, Any]):
+        return self._inner.resolve_revocation(domain, discovery)
+
+
+class PersistentPinStore:
+    """``KeyPinStore``-compatible view of the persistent ``--pinning-db`` store.
+
+    Skill verification pins by fingerprint; the database stores the PEM. The
+    PEM is taken from the discovery document the resolver just returned and
+    is only written when its fingerprint is the one that was verified.
+    """
+
+    def __init__(self, pinning: KeyPinning, resolver: _RecordingResolver):
+        self._pinning = pinning
+        self._resolver = resolver
+
+    def check(self, tool_id: str, domain: str, fingerprint: str) -> str:
+        pinned_pem = self._pinning.get_pinned_key(tool_id, domain)
+        if not pinned_pem:
+            return "first_use"
+        try:
+            pinned = KeyManager.calculate_key_fingerprint_from_pem(pinned_pem)
+        except Exception:
+            return "changed"
+        return "pinned" if pinned == fingerprint else "changed"
+
+    def pin(self, tool_id: str, domain: str, fingerprint: str) -> None:
+        discovery = self._resolver.discovery or {}
+        pem = discovery.get("public_key_pem")
+        if (
+            not isinstance(pem, str)
+            or KeyManager.calculate_key_fingerprint_from_pem(pem) != fingerprint
+        ):
+            raise ValueError("refusing to pin a key other than the verified one")
+        developer_name = discovery.get("developer_name")
+        self._pinning.pin_key(
+            tool_id,
+            pem,
+            domain,
+            developer_name if isinstance(developer_name, str) else None,
+        )
+
+
+def verify_skill_with_discovery(
+    skill_dir: Path,
+    domain: str,
+    tool_id: str | None = None,
+    pinning_db: str | None = None,
+    allow_expired: bool = False,
+    allow_legacy_signatures: bool = False,
+    resolver: SchemaResolver | None = None,
+) -> dict[str, Any]:
+    """Verify a skill directory via discovery against the persistent pin store."""
+    recording = _RecordingResolver(resolver or WellKnownResolver())
+    pin_store = PersistentPinStore(KeyPinning(pinning_db), recording)
+    vr = SkillSigner.verify_skill_with_resolver(
+        skill_dir,
+        domain,
+        resolver=recording,
+        pin_store=pin_store,  # type: ignore[arg-type]
+        tool_id=tool_id,
+        allow_expired=allow_expired,
+        allow_legacy_signatures=allow_legacy_signatures,
+    )
+    result = vr.to_dict()
+    result['verification_method'] = 'discovery'
+    return result
+
+
 def verify_batch_schemas(
-    schema_files: List[Path],
+    schema_files: list[Path],
     verification_method: str,
     **kwargs
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Verify multiple schema files."""
     results = []
 
@@ -162,7 +355,7 @@ def verify_batch_schemas(
     return results
 
 
-def display_verification_result(result: Dict[str, Any], verbose: bool = False) -> None:
+def display_verification_result(result: dict[str, Any], verbose: bool = False) -> None:
     """Display verification result in human-readable format."""
     file_info = f" ({result['file']})" if 'file' in result else ""
 
@@ -264,6 +457,12 @@ Examples:
         help='Accept skill signatures whose expires_at has passed (degraded, not failed)'
     )
     parser.add_argument(
+        '--allow-legacy-signatures',
+        action='store_true',
+        help='Accept legacy schemapin_version "1.3" skill signatures, which cover '
+             'only the root hash (rejected by default)'
+    )
+    parser.add_argument(
         '--auto-pin',
         action='store_true',
         help='Automatically pin keys on first use'
@@ -316,10 +515,7 @@ Examples:
         if args.stdin:
             # Process stdin
             schema_data = sys.stdin.read()
-            signed_schema = json.loads(schema_data)
-
-            if not all(field in signed_schema for field in ['schema', 'signature']):
-                raise ValueError("Invalid signed schema format from stdin")
+            signed_schema = parse_signed_schema(schema_data)
 
             schema = signed_schema['schema']
             signature = signed_schema['signature']
@@ -353,6 +549,7 @@ Examples:
                     tool_id=args.tool_id,
                     domain=args.domain,
                     allow_expired=args.allow_expired,
+                    allow_legacy_signatures=args.allow_legacy_signatures,
                 )
                 result = vr.to_dict()
                 result.update({
@@ -362,22 +559,15 @@ Examples:
                     'skill_name': sig_data.get('skill_name', ''),
                 })
             elif args.domain:
-                # Resolver-based verification
-                from schemapin.resolver import WellKnownResolver
-                from schemapin.verification import KeyPinStore
-
-                pin_store = KeyPinStore()
-                resolver = WellKnownResolver()
-                vr = SkillSigner.verify_skill_with_resolver(
+                # Resolver-based verification against the persistent pin store
+                result = verify_skill_with_discovery(
                     args.skill,
                     args.domain,
-                    resolver=resolver,
-                    pin_store=pin_store,
                     tool_id=args.tool_id,
+                    pinning_db=str(args.pinning_db) if args.pinning_db else None,
                     allow_expired=args.allow_expired,
+                    allow_legacy_signatures=args.allow_legacy_signatures,
                 )
-                result = vr.to_dict()
-                result['verification_method'] = 'discovery'
             else:
                 raise ValueError("--public-key or --domain is required for --skill")
 

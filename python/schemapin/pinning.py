@@ -1,6 +1,6 @@
 """Key pinning storage and management for Trust-On-First-Use (TOFU).
 
-.. deprecated:: 1.4.0
+.. deprecated:: 2.0.0
     :class:`KeyPinning` is the legacy PEM-by-tool store used by
     :class:`~schemapin.utils.SchemaVerificationWorkflow`. New code should use
     :class:`~schemapin.verification.KeyPinStore` (fingerprint pins keyed by
@@ -19,7 +19,6 @@ import warnings
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Dict, List, Optional
 
 from .discovery import PublicKeyDiscovery
 from .interactive import InteractiveHandler, InteractivePinningManager, UserDecision
@@ -44,9 +43,9 @@ class KeyPinning:
     """Manages key pinning storage using SQLite."""
 
     def __init__(self,
-                 db_path: Optional[str] = None,
+                 db_path: str | None = None,
                  mode: PinningMode = PinningMode.AUTOMATIC,
-                 interactive_handler: Optional[InteractiveHandler] = None):
+                 interactive_handler: InteractiveHandler | None = None):
         """
         Initialize key pinning storage.
 
@@ -128,7 +127,7 @@ class KeyPinning:
             pass
 
     @staticmethod
-    def _where(tool_id: str, domain: Optional[str]) -> tuple:
+    def _where(tool_id: str, domain: str | None) -> tuple:
         """Build the lookup predicate; ``domain=None`` is the deprecated
         tool-id-only lookup kept for callers that predate domain binding."""
         if domain is None:
@@ -140,7 +139,7 @@ class KeyPinning:
         tool_id: str,
         public_key_pem: str,
         domain: str,
-        developer_name: Optional[str] = None
+        developer_name: str | None = None
     ) -> bool:
         """
         Pin a public key for a tool.
@@ -172,7 +171,7 @@ class KeyPinning:
         except sqlite3.IntegrityError:
             return False
 
-    def get_pinned_key(self, tool_id: str, domain: Optional[str] = None) -> Optional[str]:
+    def get_pinned_key(self, tool_id: str, domain: str | None = None) -> str | None:
         """
         Get the pinned public key for a tool at a domain.
 
@@ -195,7 +194,7 @@ class KeyPinning:
                 return None
             return rows[0][0]
 
-    def is_key_pinned(self, tool_id: str, domain: Optional[str] = None) -> bool:
+    def is_key_pinned(self, tool_id: str, domain: str | None = None) -> bool:
         """
         Check if a key is pinned for a tool at a domain.
 
@@ -208,7 +207,7 @@ class KeyPinning:
         """
         return self.get_pinned_key(tool_id, domain) is not None
 
-    def update_last_verified(self, tool_id: str, domain: Optional[str] = None) -> bool:
+    def update_last_verified(self, tool_id: str, domain: str | None = None) -> bool:
         """
         Update last verification timestamp for tool.
 
@@ -228,7 +227,7 @@ class KeyPinning:
             conn.commit()
             return cursor.rowcount > 0
 
-    def list_pinned_keys(self) -> List[Dict[str, str]]:
+    def list_pinned_keys(self) -> list[dict[str, str]]:
         """
         List all pinned keys with metadata.
 
@@ -244,7 +243,7 @@ class KeyPinning:
             ''')
             return [dict(row) for row in cursor.fetchall()]
 
-    def remove_pinned_key(self, tool_id: str, domain: Optional[str] = None) -> bool:
+    def remove_pinned_key(self, tool_id: str, domain: str | None = None) -> bool:
         """
         Remove pinned key for tool.
 
@@ -261,7 +260,7 @@ class KeyPinning:
             conn.commit()
             return cursor.rowcount > 0
 
-    def get_key_info(self, tool_id: str, domain: Optional[str] = None) -> Optional[Dict[str, str]]:
+    def get_key_info(self, tool_id: str, domain: str | None = None) -> dict[str, str] | None:
         """
         Get complete information about pinned key.
 
@@ -380,7 +379,7 @@ class KeyPinning:
                            tool_id: str,
                            public_key_pem: str,
                            domain: str,
-                           developer_name: Optional[str] = None,
+                           developer_name: str | None = None,
                            force_prompt: bool = False) -> bool:
         """
         Pin a key with interactive user confirmation.
@@ -401,7 +400,15 @@ class KeyPinning:
         if domain_policy == PinningPolicy.NEVER_TRUST:
             return False
         elif domain_policy == PinningPolicy.ALWAYS_TRUST:
-            return self.pin_key(tool_id, public_key_pem, domain, developer_name)
+            # ALWAYS_TRUST only skips the first-use prompt. A key that differs
+            # from the pinned one is still a mismatch and is never overwritten.
+            trusted_key = self.get_pinned_key(tool_id, domain)
+            if not trusted_key:
+                return self.pin_key(tool_id, public_key_pem, domain, developer_name)
+            if trusted_key == public_key_pem:
+                self.update_last_verified(tool_id, domain)
+                return True
+            return False
 
         # Check if key is already pinned for this tool at this domain
         existing_key = self.get_pinned_key(tool_id, domain)
@@ -423,7 +430,7 @@ class KeyPinning:
                               tool_id: str,
                               domain: str,
                               public_key_pem: str,
-                              developer_name: Optional[str],
+                              developer_name: str | None,
                               force_prompt: bool) -> bool:
         """Handle first-time key encounter."""
         # Check if key is revoked
@@ -466,7 +473,7 @@ class KeyPinning:
                           domain: str,
                           current_key_pem: str,
                           new_key_pem: str,
-                          developer_name: Optional[str]) -> bool:
+                          developer_name: str | None) -> bool:
         """Handle key change scenario."""
         # Check if new key is revoked
         if not PublicKeyDiscovery.validate_key_not_revoked(new_key_pem, domain):
@@ -513,7 +520,7 @@ class KeyPinning:
                                       tool_id: str,
                                       domain: str,
                                       public_key_pem: str,
-                                      developer_name: Optional[str] = None) -> bool:
+                                      developer_name: str | None = None) -> bool:
         """
         Verify and potentially pin a key with interactive prompts.
 

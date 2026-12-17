@@ -81,7 +81,7 @@ use schemapin::skill::{verify_skill_offline_with_options, VerifyOptions};
 
 let result = verify_skill_offline_with_options(
     &skill_dir, &discovery, None, revocation.as_ref(), Some(&mut pin_store),
-    &VerifyOptions { domain: Some("example.com"), tool_id: Some("payments-tool"), allow_expired: false },
+    &VerifyOptions { domain: Some("example.com"), tool_id: Some("payments-tool"), allow_expired: false, ..VerifyOptions::default() },
 );
 
 if !result.valid {

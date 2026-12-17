@@ -43,7 +43,7 @@ export function parseRfc3339(value) {
  * - A timestamp more than `skewSeconds` in the past fails with
  *   `SIGNATURE_EXPIRED` and sets `expired = true`. With `allowExpired` the
  *   result stays valid but is marked `expired` and carries a
- *   `signature_expired` warning (the pre-1.4.0 "degraded" behavior).
+ *   `signature_expired` warning (the 1.4.0 alphas' "degraded" behavior).
  * - A future timestamp just records `expires_at`.
  *
  * Mutates and returns the same `result` object for ergonomic chaining.
@@ -310,7 +310,7 @@ export function verifySchemaOffline(schema, signatureB64, domain, toolId, discov
 
     // Step 2: Validate discovery document
     const publicKeyPem = discovery?.public_key_pem;
-    if (!publicKeyPem || !publicKeyPem.includes('-----BEGIN PUBLIC KEY-----')) {
+    if (typeof publicKeyPem !== 'string' || !publicKeyPem.includes('-----BEGIN PUBLIC KEY-----')) {
         return {
             valid: false,
             domain,
@@ -334,7 +334,15 @@ export function verifySchemaOffline(schema, signatureB64, domain, toolId, discov
     }
 
     // Step 4: Check revocation
-    const simpleRevoked = discovery.revoked_keys || [];
+    const simpleRevoked = discovery.revoked_keys ?? [];
+    if (!Array.isArray(simpleRevoked)) {
+        return {
+            valid: false,
+            domain,
+            error_code: ErrorCode.DISCOVERY_INVALID,
+            error_message: 'Discovery document revoked_keys must be an array'
+        };
+    }
     try {
         checkRevocationCombined(simpleRevoked, revocation, fingerprint);
     } catch (e) {
@@ -507,12 +515,15 @@ export const A2A_MAX_DELEGATION_DEPTH = 3;
  *
  *   1. Reject when `context.delegationDepth > A2A_MAX_DELEGATION_DEPTH`.
  *      Surfaces as `A2A_SCOPE_VIOLATION`.
- *   2. Run the standard 7-step verification. If it fails, return that
- *      result unchanged.
- *   3. Reject when `context.trustedDomains` is non-empty and `domain` is
- *      not allowed by it. Surfaces as `A2A_SCOPE_VIOLATION`.
+ *   2. Reject when `context.trustedDomains` is an array and `domain` is
+ *      not allowed by it (`null` is unrestricted; `[]` allows nothing).
+ *      Surfaces as `A2A_SCOPE_VIOLATION`.
+ *   3. Run the standard 7-step verification and return its result.
  *
- * On success the returned result is the result from step 2 unchanged — A2A
+ * Both scope checks run before verification, so nothing is pinned for a
+ * provider outside the caller's scope.
+ *
+ * On success the returned result is the result from step 3 unchanged — A2A
  * context does not modify the cryptographic outcome, only the policy
  * outcome.
  *
@@ -553,20 +564,8 @@ export function verifySchemaForA2A(
         };
     }
 
-    const result = verifySchemaOffline(
-        schema,
-        signatureB64,
-        domain,
-        toolId,
-        discovery,
-        revocation,
-        pinStore,
-        canonicalization,
-    );
-    if (!result.valid) {
-        return result;
-    }
-
+    // The scope check runs before verification so that a key for an
+    // out-of-scope provider is never pinned as a side effect.
     if (!a2aAllows(context.trustedDomains, domain)) {
         return {
             valid: false,
@@ -576,5 +575,14 @@ export function verifySchemaForA2A(
         };
     }
 
-    return result;
+    return verifySchemaOffline(
+        schema,
+        signatureB64,
+        domain,
+        toolId,
+        discovery,
+        revocation,
+        pinStore,
+        canonicalization,
+    );
 }

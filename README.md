@@ -17,7 +17,7 @@ SchemaPin lets tool developers sign their schemas and skill folders with ECDSA P
 - **Skill folder signing** for AgentSkills (SKILL.md + file manifests)
 - **Cross-language** — Python, JavaScript, Go, and Rust implementations
 
-> **v1.4.0-alpha.2** (all four languages): three additive optional features — [signature expiration (`expires_at`)](https://docs.schemapin.org/signature-expiration/) with fail-closed verification (`allow_expired` opt-out), [DNS TXT cross-verification](https://docs.schemapin.org/dns-txt/) at `_schemapin.{domain}` for second-channel trust, and [schema version binding (`schema_version` + `previous_hash`)](https://docs.schemapin.org/schema-version-binding/) for opt-in lineage chain enforcement that defends against rug-pull substitutions. v1.3 verifiers ignore the new fields; v1.4 verifiers handle both. The remaining v1.4 items (canonicalization id, A2A context, A2A trust bundles, scan-aware sigs, cross-agent schema cache) ship in subsequent alphas before stable v1.4.0.
+> **v2.0.0** (all four languages; signature format 1.4): additive optional features — [signature expiration (`expires_at`)](https://docs.schemapin.org/signature-expiration/) with fail-closed verification (`allow_expired` opt-out), [DNS TXT cross-verification](https://docs.schemapin.org/dns-txt/) at `_schemapin.{domain}` for second-channel trust, and [schema version binding (`schema_version` + `previous_hash`)](https://docs.schemapin.org/schema-version-binding/) for opt-in lineage chain enforcement that defends against rug-pull substitutions., plus a canonicalization algorithm id, A2A verification context, and A2A trust-bundle distribution. v1.3 verifiers ignore the new fields; v1.4 verifiers handle both.
 
 ## Quick Start
 
@@ -61,14 +61,13 @@ go install github.com/ThirdKeyAi/schemapin/go/cmd/...@latest
 
 ### Rust
 
-The upcoming security release requires Rust 1.89 or later.
+SchemaPin 2.0 requires Rust 1.89 or later.
 
 ```toml
 [dependencies]
-schemapin = "1.3.0"
-# v1.4.0-alpha.2 is also published — opt in for signature expiration,
-# DNS TXT cross-verification, and schema version binding:
-# schemapin = { version = "1.4.0-alpha.2", features = ["dns"] }
+schemapin = "2.0.0"
+# DNS TXT cross-verification needs the "dns" feature:
+# schemapin = { version = "2.0.0", features = ["dns"] }
 ```
 
 ## Documentation

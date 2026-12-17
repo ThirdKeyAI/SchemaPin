@@ -105,7 +105,15 @@ func requireP256(curve elliptic.Curve, what string) error {
 	return nil
 }
 
-// LoadPublicKeyPEM loads public key from PEM format
+// LoadPublicKeyPEM loads an ECDSA P-256 public key from a PEM-encoded
+// SubjectPublicKeyInfo.
+//
+// Only uncompressed points are accepted: a compressed-point SPKI is rejected
+// here (crypto/x509 does not parse it). The Python, JavaScript and Rust SDKs
+// accept compressed points and normalize them, and every SDK computes the key
+// fingerprint over the uncompressed-point SPKI DER, so a key that loads in Go
+// always has the same fingerprint everywhere. Publish keys in uncompressed
+// form (the form every SDK and OpenSSL emits by default) for Go verifiers.
 func (k *KeyManager) LoadPublicKeyPEM(pemData string) (*ecdsa.PublicKey, error) {
 	block, _ := pem.Decode([]byte(pemData))
 	if block == nil {
@@ -128,7 +136,8 @@ func (k *KeyManager) LoadPublicKeyPEM(pemData string) (*ecdsa.PublicKey, error) 
 	return ecdsaKey, nil
 }
 
-// CalculateKeyFingerprint computes SHA-256 fingerprint of public key
+// CalculateKeyFingerprint computes the key fingerprint: "sha256:" followed by
+// the hex SHA-256 of the uncompressed-point SubjectPublicKeyInfo DER.
 func (k *KeyManager) CalculateKeyFingerprint(key *ecdsa.PublicKey) (string, error) {
 	keyBytes, err := x509.MarshalPKIXPublicKey(key)
 	if err != nil {

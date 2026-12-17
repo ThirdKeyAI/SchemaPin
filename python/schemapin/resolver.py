@@ -3,15 +3,19 @@
 import json
 import os
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from .bundle import SchemaPinTrustBundle
 from .discovery import PublicKeyDiscovery
-from .domain import InvalidDomainError, validate_domain
-from .revocation import RevocationDocument, fetch_revocation_document
+from .domain import InvalidDomainError, validate_domain, validate_revocation_endpoint
+from .revocation import (
+    RevocationDocument,
+    RevocationFetchError,
+    fetch_revocation_document,
+)
 
 
-def _safe_domain_path(base_dir: str, domain: str, suffix: str) -> Optional[str]:
+def _safe_domain_path(base_dir: str, domain: str, suffix: str) -> str | None:
     """Join a validated domain-derived file name onto ``base_dir``.
 
     Returns ``None`` when the domain is invalid or the resolved path would
@@ -33,7 +37,7 @@ class SchemaResolver(ABC):
     """Abstract base class for discovery resolution."""
 
     @abstractmethod
-    def resolve_discovery(self, domain: str) -> Optional[Dict[str, Any]]:
+    def resolve_discovery(self, domain: str) -> dict[str, Any] | None:
         """Resolve a well-known discovery document for a domain.
 
         Returns:
@@ -42,8 +46,8 @@ class SchemaResolver(ABC):
 
     @abstractmethod
     def resolve_revocation(
-        self, domain: str, discovery: Dict[str, Any]
-    ) -> Optional[RevocationDocument]:
+        self, domain: str, discovery: dict[str, Any]
+    ) -> RevocationDocument | None:
         """Resolve a revocation document for a domain.
 
         Returns:
@@ -57,7 +61,7 @@ class WellKnownResolver(SchemaResolver):
     def __init__(self, timeout: int = 10):
         self._timeout = timeout
 
-    def resolve_discovery(self, domain: str) -> Optional[Dict[str, Any]]:
+    def resolve_discovery(self, domain: str) -> dict[str, Any] | None:
         """Fetch discovery from .well-known endpoint."""
         try:
             return PublicKeyDiscovery.fetch_well_known(
@@ -67,17 +71,27 @@ class WellKnownResolver(SchemaResolver):
             return None
 
     def resolve_revocation(
-        self, domain: str, discovery: Dict[str, Any]
-    ) -> Optional[RevocationDocument]:
+        self, domain: str, discovery: dict[str, Any]
+    ) -> RevocationDocument | None:
         """Fetch revocation from the discovery's revocation_endpoint.
 
+        The endpoint must be an ``https://`` URL on ``domain`` or one of its
+        subdomains; anything else is never fetched.
+
         Raises:
-            RevocationFetchError: when the endpoint is declared but cannot be
-                fetched or parsed (callers fail closed).
+            RevocationFetchError: when the endpoint is declared but is not on
+                the discovery domain, or cannot be fetched or parsed (callers
+                fail closed).
         """
         endpoint = discovery.get("revocation_endpoint")
-        if not endpoint:
+        if endpoint is None or endpoint == "":
             return None
+        try:
+            validate_revocation_endpoint(endpoint, domain)
+        except InvalidDomainError as e:
+            raise RevocationFetchError(
+                f"refusing to fetch revocation document: {e}"
+            ) from e
         return fetch_revocation_document(endpoint, timeout=self._timeout)
 
 
@@ -90,12 +104,12 @@ class LocalFileResolver(SchemaResolver):
     """
 
     def __init__(
-        self, discovery_dir: str, revocation_dir: Optional[str] = None
+        self, discovery_dir: str, revocation_dir: str | None = None
     ):
         self._discovery_dir = discovery_dir
         self._revocation_dir = revocation_dir
 
-    def resolve_discovery(self, domain: str) -> Optional[Dict[str, Any]]:
+    def resolve_discovery(self, domain: str) -> dict[str, Any] | None:
         """Read {domain}.json from the discovery directory."""
         path = _safe_domain_path(self._discovery_dir, domain, ".json")
         if path is None:
@@ -108,20 +122,30 @@ class LocalFileResolver(SchemaResolver):
         return data if isinstance(data, dict) else None
 
     def resolve_revocation(
-        self, domain: str, discovery: Dict[str, Any]
-    ) -> Optional[RevocationDocument]:
-        """Read {domain}.revocations.json from the revocation directory."""
+        self, domain: str, discovery: dict[str, Any]
+    ) -> RevocationDocument | None:
+        """Read {domain}.revocations.json from the revocation directory.
+
+        Only a missing file means "no revocation document". A file that
+        exists but cannot be read or parsed raises
+        :class:`~schemapin.revocation.RevocationFetchError` so callers fail
+        closed instead of treating a damaged file as "nothing revoked".
+        """
         if not self._revocation_dir:
             return None
         path = _safe_domain_path(self._revocation_dir, domain, ".revocations.json")
         if path is None:
             return None
         try:
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 data = json.load(f)
-                return RevocationDocument.from_dict(data)
-        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+            return RevocationDocument.from_dict(data)
+        except FileNotFoundError:
             return None
+        except (OSError, AttributeError, KeyError, TypeError, ValueError) as e:
+            raise RevocationFetchError(
+                f"cannot load revocation document {path}: {e}"
+            ) from e
 
 
 class TrustBundleResolver(SchemaResolver):
@@ -153,13 +177,13 @@ class TrustBundleResolver(SchemaResolver):
         bundle = SchemaPinTrustBundle.from_json(json_str)
         return cls(bundle)
 
-    def resolve_discovery(self, domain: str) -> Optional[Dict[str, Any]]:
+    def resolve_discovery(self, domain: str) -> dict[str, Any] | None:
         """Look up discovery in the bundle."""
         return self._bundle.find_discovery(domain)
 
     def resolve_revocation(
-        self, domain: str, discovery: Dict[str, Any]
-    ) -> Optional[RevocationDocument]:
+        self, domain: str, discovery: dict[str, Any]
+    ) -> RevocationDocument | None:
         """Look up revocation in the bundle."""
         return self._bundle.find_revocation(domain)
 
@@ -172,10 +196,10 @@ class ChainResolver(SchemaResolver):
     propagates (fail-closed) instead of being skipped.
     """
 
-    def __init__(self, resolvers: List[SchemaResolver]):
+    def __init__(self, resolvers: list[SchemaResolver]):
         self._resolvers = resolvers
 
-    def resolve_discovery(self, domain: str) -> Optional[Dict[str, Any]]:
+    def resolve_discovery(self, domain: str) -> dict[str, Any] | None:
         """Try each resolver in order."""
         for resolver in self._resolvers:
             result = resolver.resolve_discovery(domain)
@@ -184,8 +208,8 @@ class ChainResolver(SchemaResolver):
         return None
 
     def resolve_revocation(
-        self, domain: str, discovery: Dict[str, Any]
-    ) -> Optional[RevocationDocument]:
+        self, domain: str, discovery: dict[str, Any]
+    ) -> RevocationDocument | None:
         """Try each resolver in order."""
         for resolver in self._resolvers:
             result = resolver.resolve_revocation(domain, discovery)

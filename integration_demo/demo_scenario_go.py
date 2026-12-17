@@ -176,8 +176,11 @@ class GoCliIntegrationDemo:
                 public_key_pem = KeyManager.export_public_key_pem(public_key)
                 
                 # Save keys
-                with open(temp_path / "python_private.pem", 'w') as f:
-                    f.write(private_key_pem)
+                # Private keys are created owner-only (0600).
+                private_key_path = temp_path / "python_private.pem"
+                private_key_path.touch(mode=0o600)
+                private_key_path.chmod(0o600)
+                private_key_path.write_text(private_key_pem)
                 with open(temp_path / "python_public.pem", 'w') as f:
                     f.write(public_key_pem)
                 
@@ -333,8 +336,11 @@ class GoCliIntegrationDemo:
                 private_key_pem = KeyManager.export_private_key_pem(private_key)
                 public_key_pem = KeyManager.export_public_key_pem(public_key)
                 
-                with open(temp_path / "perf_private.pem", 'w') as f:
-                    f.write(private_key_pem)
+                # Private keys are created owner-only (0600).
+                perf_key_path = temp_path / "perf_private.pem"
+                perf_key_path.touch(mode=0o600)
+                perf_key_path.chmod(0o600)
+                perf_key_path.write_text(private_key_pem)
                 with open(temp_path / "perf_public.pem", 'w') as f:
                     f.write(public_key_pem)
                 

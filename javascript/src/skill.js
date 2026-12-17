@@ -26,13 +26,16 @@
  * - Entries hashed as `SHA-256(path || content)`, root hash SHA-256 of the
  *   concatenated hex digests, symlinks silently skipped, and the signature
  *   covers only the 32-byte root hash. None of the metadata fields are
- *   signed; verifiers surface a `legacy_signature_format` warning.
+ *   signed -- including `schemapin_version` itself -- so verifiers reject
+ *   this format with `SIGNATURE_INVALID` unless the caller passes
+ *   `allowLegacySignatures`, and then surface a `legacy_signature_format`
+ *   warning.
  *
  * Verification is fail-closed on expiration and on domain mismatch.
  */
 
 import { createHash, createPrivateKey, createPublicKey } from 'node:crypto';
-import { readFileSync, readdirSync, writeFileSync, lstatSync, existsSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, readSync, readdirSync, writeFileSync, lstatSync, existsSync } from 'node:fs';
 import { join, relative, basename, resolve } from 'node:path';
 import { SchemaPinCore, compareCodePoints } from './core.js';
 import { KeyManager, SignatureManager } from './crypto.js';
@@ -47,9 +50,13 @@ export const SCHEMAPIN_VERSION = '1.4';
 /** Legacy root-hash-only format; accepted on verification, never written. */
 export const SCHEMAPIN_VERSION_LEGACY = '1.3';
 
-/** Caps enforced by {@link canonicalizeSkill}. */
+/** Caps enforced by {@link canonicalizeSkill} and {@link canonicalizeSkillV1}. */
 export const MAX_SKILL_FILES = 10000;
 export const MAX_SKILL_TOTAL_BYTES = 256 * 1024 * 1024;
+/** Largest `.schemapin.sig` that {@link loadSignature} will read. */
+export const MAX_SIGNATURE_FILE_BYTES = 8 * 1024 * 1024;
+
+const READ_CHUNK_BYTES = 1024 * 1024;
 
 const REQUIRED_FIELDS = ['schemapin_version', 'skill_name', 'skill_hash', 'signature', 'signed_at', 'domain', 'signer_kid', 'file_manifest'];
 const OPTIONAL_FIELDS = ['expires_at', 'schema_version', 'previous_hash', 'canonicalization'];
@@ -73,6 +80,72 @@ export class SkillCanonicalizationError extends Error {
 function toRfc3339Seconds(date) {
     const iso = date.toISOString(); // 2026-04-30T21:41:50.123Z
     return iso.replace(/\.\d{3}Z$/, 'Z');
+}
+
+/**
+ * Read a file without ever holding more than `limit` bytes of it.
+ *
+ * The size is checked with `fstat` before any content is read, and the read
+ * itself stops as soon as `limit` is exceeded, so a file that grows (or lies
+ * about its size) cannot push the caller past its cap.
+ *
+ * @param {string} fullPath
+ * @param {number} limit - Maximum number of bytes that may be returned
+ * @param {(what: string) => Error} tooLarge - Builds the error to throw
+ * @returns {Buffer}
+ */
+function readFileBounded(fullPath, limit, tooLarge) {
+    const fd = openSync(fullPath, 'r');
+    try {
+        if (fstatSync(fd).size > limit) {
+            throw tooLarge(fullPath);
+        }
+        const chunks = [];
+        let total = 0;
+        for (;;) {
+            // Never request more than one byte past the limit.
+            const want = Math.min(READ_CHUNK_BYTES, limit - total + 1);
+            const chunk = Buffer.allocUnsafe(want);
+            const n = readSync(fd, chunk, 0, want, null);
+            if (n === 0) {
+                break;
+            }
+            total += n;
+            if (total > limit) {
+                throw tooLarge(fullPath);
+            }
+            chunks.push(n === want ? chunk : chunk.subarray(0, n));
+        }
+        return Buffer.concat(chunks, total);
+    } finally {
+        closeSync(fd);
+    }
+}
+
+/**
+ * Read one skill file under the running caps shared by both walks.
+ *
+ * @param {string} fullPath
+ * @param {{ total: number, files: number }} state
+ * @returns {Buffer}
+ */
+function readSkillFile(fullPath, state) {
+    if (state.files + 1 > MAX_SKILL_FILES) {
+        throw new SkillCanonicalizationError(`skill exceeds ${MAX_SKILL_FILES} files`);
+    }
+    const tooLarge = () => new SkillCanonicalizationError(`skill exceeds ${MAX_SKILL_TOTAL_BYTES} bytes`);
+    const data = readFileBounded(fullPath, MAX_SKILL_TOTAL_BYTES - state.total, tooLarge);
+    state.files += 1;
+    state.total += data.length;
+    return data;
+}
+
+/**
+ * Set `key` as an own enumerable property even when it is `__proto__`
+ * (plain assignment would invoke the prototype setter and drop the entry).
+ */
+function setOwn(obj, key, value) {
+    Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
 }
 
 function be64(n) {
@@ -100,7 +173,7 @@ function isLegacyVersion(version) {
  * @param {string} dir
  * @param {string} baseDir
  * @param {Array<[string, Buffer]>} entries
- * @param {{ total: number }} state
+ * @param {{ total: number, files: number }} state
  */
 function walkV2(dir, baseDir, entries, state) {
     const names = readdirSync(dir);
@@ -125,14 +198,7 @@ function walkV2(dir, baseDir, entries, state) {
         if (pathBytes.toString('utf-8') !== relPath || relPath.includes('\uFFFD')) {
             throw new SkillCanonicalizationError(`path is not valid UTF-8: ${relPath}`);
         }
-        const data = readFileSync(fullPath);
-        state.total += data.length;
-        if (entries.length + 1 > MAX_SKILL_FILES) {
-            throw new SkillCanonicalizationError(`skill exceeds ${MAX_SKILL_FILES} files`);
-        }
-        if (state.total > MAX_SKILL_TOTAL_BYTES) {
-            throw new SkillCanonicalizationError(`skill exceeds ${MAX_SKILL_TOTAL_BYTES} bytes`);
-        }
+        const data = readSkillFile(fullPath, state);
         const digest = createHash('sha256')
             .update('f')
             .update(be64(pathBytes.length))
@@ -165,7 +231,7 @@ function walkV2(dir, baseDir, entries, state) {
 export function canonicalizeSkill(skillDir) {
     const skillPath = resolve(skillDir);
     const entries = [];
-    walkV2(skillPath, skillPath, entries, { total: 0 });
+    walkV2(skillPath, skillPath, entries, { total: 0, files: 0 });
 
     if (entries.length === 0) {
         throw new SkillCanonicalizationError(`Skill directory is empty or contains no signable files: ${skillDir}`);
@@ -177,7 +243,7 @@ export function canonicalizeSkill(skillDir) {
     for (const [relPath, digest] of entries) {
         const pathBytes = Buffer.from(relPath, 'utf-8');
         root.update(be64(pathBytes.length)).update(pathBytes).update(digest);
-        manifest[relPath] = `sha256:${digest.toString('hex')}`;
+        setOwn(manifest, relPath, `sha256:${digest.toString('hex')}`);
     }
     return { rootHash: root.digest(), manifest };
 }
@@ -186,7 +252,7 @@ export function canonicalizeSkill(skillDir) {
  * Legacy (`schemapin_version: "1.3"`) walk: files first, then directories,
  * symlinks and `.schemapin.sig` skipped at any depth.
  */
-function walkV1(dir, baseDir, manifest) {
+function walkV1(dir, baseDir, manifest, state) {
     const entries = readdirSync(dir, { withFileTypes: true });
     const dirs = [];
     const files = [];
@@ -211,9 +277,9 @@ function walkV1(dir, baseDir, manifest) {
         const relPath = relative(baseDir, fullPath).split('\\').join('/');
         const digest = createHash('sha256')
             .update(Buffer.from(relPath, 'utf-8'))
-            .update(readFileSync(fullPath))
+            .update(readSkillFile(fullPath, state))
             .digest('hex');
-        manifest[relPath] = `sha256:${digest}`;
+        setOwn(manifest, relPath, `sha256:${digest}`);
     }
 
     for (const dname of dirs) {
@@ -221,7 +287,7 @@ function walkV1(dir, baseDir, manifest) {
         if (lstatSync(subdir).isSymbolicLink()) {
             continue;
         }
-        walkV1(subdir, baseDir, manifest);
+        walkV1(subdir, baseDir, manifest, state);
     }
 }
 
@@ -231,7 +297,8 @@ function walkV1(dir, baseDir, manifest) {
  * Kept only so that pre-1.4 signatures still verify. Per-file digest is
  * `SHA-256(path || content)`, the root hash is SHA-256 of the concatenated
  * hex digests, symlinks are skipped and `.schemapin.sig` is excluded at any
- * depth. Do not use for new signatures.
+ * depth. The same file-count and total-size caps as {@link canonicalizeSkill}
+ * apply. Do not use for new signatures.
  *
  * @param {string} skillDir
  * @returns {{ rootHash: Buffer, manifest: Object }}
@@ -239,7 +306,7 @@ function walkV1(dir, baseDir, manifest) {
 export function canonicalizeSkillV1(skillDir) {
     const skillPath = resolve(skillDir);
     const manifest = {};
-    walkV1(skillPath, skillPath, manifest);
+    walkV1(skillPath, skillPath, manifest, { total: 0, files: 0 });
     if (Object.keys(manifest).length === 0) {
         throw new SkillCanonicalizationError(`Skill directory is empty or contains no signable files: ${skillDir}`);
     }
@@ -286,14 +353,16 @@ export function parseSkillName(skillDir) {
  *
  * @param {string} skillDir - Path to skill directory
  * @returns {Object} Parsed signature document
- * @throws {Error} If .schemapin.sig does not exist or is not a JSON object
+ * @throws {Error} If .schemapin.sig does not exist, is larger than
+ *   {@link MAX_SIGNATURE_FILE_BYTES}, or is not a JSON object
  */
 export function loadSignature(skillDir) {
     const sigPath = join(resolve(skillDir), SIGNATURE_FILENAME);
     if (!existsSync(sigPath)) {
         throw new Error(`Signature file not found: ${sigPath}`);
     }
-    const text = readFileSync(sigPath, 'utf-8');
+    const text = readFileBounded(sigPath, MAX_SIGNATURE_FILE_BYTES,
+        () => new Error(`${SIGNATURE_FILENAME} exceeds ${MAX_SIGNATURE_FILE_BYTES} bytes`)).toString('utf-8');
     const data = JSON.parse(text);
     if (data === null || typeof data !== 'object' || Array.isArray(data)) {
         throw new Error('.schemapin.sig must contain a JSON object');
@@ -526,8 +595,9 @@ function failure(domain, code, message) {
  *   4. Check revocation
  *   5. TOFU pin check (read-only)
  *   6. Recompute the root hash, require `skill_hash` to match, verify the
- *      signature (over the whole document for 1.4, over the root hash for
- *      legacy 1.3)
+ *      signature (over the whole document for 1.4; legacy 1.3 documents,
+ *      signed over the root hash only, are rejected unless
+ *      `allowLegacySignatures` is set)
  *   7. Expiration check (fail-closed unless `allowExpired`)
  *   8. Pin on first use, return the result with lineage metadata
  *
@@ -539,9 +609,14 @@ function failure(domain, code, message) {
  * @param {string|null} toolId - Tool identifier for pinning
  * @param {string|null} [expectedDomain=null] - Domain to bind the skill to
  * @param {boolean} [allowExpired=false] - Accept expired signatures (degraded)
+ * @param {boolean} [allowLegacySignatures=false] - Accept legacy
+ *   `schemapin_version: "1.3"` signatures, which cover only the root hash.
+ *   Off by default: the version field is itself unsigned, so accepting the
+ *   legacy format lets anyone holding an old signature strip the 1.4
+ *   protections. Enable only for skills you know were signed before 1.4.
  * @returns {Object} Verification result
  */
-export function verifySkillOffline(skillDir, discovery, signatureData = null, revocationDoc = null, pinStore = null, toolId = null, expectedDomain = null, allowExpired = false) {
+export function verifySkillOffline(skillDir, discovery, signatureData = null, revocationDoc = null, pinStore = null, toolId = null, expectedDomain = null, allowExpired = false, allowLegacySignatures = false) {
     const skillPath = resolve(skillDir);
 
     // Step 1: Load signature data
@@ -597,7 +672,7 @@ export function verifySkillOffline(skillDir, discovery, signatureData = null, re
 
     // Step 3: Validate discovery document
     const publicKeyPem = discovery?.public_key_pem;
-    if (!publicKeyPem || !publicKeyPem.includes('-----BEGIN PUBLIC KEY-----')) {
+    if (typeof publicKeyPem !== 'string' || !publicKeyPem.includes('-----BEGIN PUBLIC KEY-----')) {
         return failure(domain, ErrorCode.DISCOVERY_INVALID, 'Discovery document missing or invalid public_key_pem');
     }
 
@@ -610,7 +685,10 @@ export function verifySkillOffline(skillDir, discovery, signatureData = null, re
     }
 
     // Step 4: Check revocation
-    const simpleRevoked = discovery.revoked_keys || [];
+    const simpleRevoked = discovery.revoked_keys ?? [];
+    if (!Array.isArray(simpleRevoked)) {
+        return failure(domain, ErrorCode.DISCOVERY_INVALID, 'Discovery document revoked_keys must be an array');
+    }
     try {
         checkRevocationCombined(simpleRevoked, revocationDoc, fingerprint);
     } catch (e) {
@@ -632,6 +710,10 @@ export function verifySkillOffline(skillDir, discovery, signatureData = null, re
         return failure(domain, ErrorCode.SIGNATURE_INVALID, `unsupported schemapin_version ${JSON.stringify(version)}`);
     }
     const legacy = isLegacyVersion(version);
+    if (legacy && allowLegacySignatures !== true) {
+        return failure(domain, ErrorCode.SIGNATURE_INVALID,
+            `legacy schemapin_version ${JSON.stringify(version)} skill signatures are not accepted by default; re-sign the skill or set allowLegacySignatures`);
+    }
     let rootHash;
     try {
         rootHash = (legacy ? canonicalizeSkillV1(skillPath) : canonicalizeSkill(skillPath)).rootHash;
@@ -708,9 +790,10 @@ export function verifySkillOffline(skillDir, discovery, signatureData = null, re
  * @param {Object|null} dnsTxt - Parsed DNS TXT record (`{ version, kid, fingerprint }`)
  * @param {string|null} [expectedDomain=null]
  * @param {boolean} [allowExpired=false]
+ * @param {boolean} [allowLegacySignatures=false] - See {@link verifySkillOffline}
  * @returns {Object} Verification result
  */
-export function verifySkillOfflineWithDns(skillDir, discovery, signatureData = null, revocationDoc = null, pinStore = null, toolId = null, dnsTxt = null, expectedDomain = null, allowExpired = false) {
+export function verifySkillOfflineWithDns(skillDir, discovery, signatureData = null, revocationDoc = null, pinStore = null, toolId = null, dnsTxt = null, expectedDomain = null, allowExpired = false, allowLegacySignatures = false) {
     if (dnsTxt !== null && dnsTxt !== undefined) {
         try {
             verifyDnsMatch(discovery, dnsTxt);
@@ -718,7 +801,7 @@ export function verifySkillOfflineWithDns(skillDir, discovery, signatureData = n
             return failure(expectedDomain, ErrorCode.DOMAIN_MISMATCH, e.message);
         }
     }
-    return verifySkillOffline(skillDir, discovery, signatureData, revocationDoc, pinStore, toolId, expectedDomain, allowExpired);
+    return verifySkillOffline(skillDir, discovery, signatureData, revocationDoc, pinStore, toolId, expectedDomain, allowExpired, allowLegacySignatures);
 }
 
 /**
@@ -735,9 +818,10 @@ export function verifySkillOfflineWithDns(skillDir, discovery, signatureData = n
  * @param {string|null} toolId - Tool identifier for pinning
  * @param {boolean} [allowExpired=false]
  * @param {boolean} [allowUnreachableRevocation=false]
+ * @param {boolean} [allowLegacySignatures=false] - See {@link verifySkillOffline}
  * @returns {Promise<Object>} Verification result
  */
-export async function verifySkillWithResolver(skillDir, domain, resolver, pinStore = null, toolId = null, allowExpired = false, allowUnreachableRevocation = false) {
+export async function verifySkillWithResolver(skillDir, domain, resolver, pinStore = null, toolId = null, allowExpired = false, allowUnreachableRevocation = false, allowLegacySignatures = false) {
     try {
         domain = validateDomain(domain);
     } catch (e) {
@@ -777,7 +861,7 @@ export async function verifySkillWithResolver(skillDir, domain, resolver, pinSto
         revocation = null;
     }
 
-    return verifySkillOffline(skillDir, discovery, signatureData, revocation, pinStore, toolId, domain, allowExpired);
+    return verifySkillOffline(skillDir, discovery, signatureData, revocation, pinStore, toolId, domain, allowExpired, allowLegacySignatures);
 }
 
 /**

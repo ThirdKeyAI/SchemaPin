@@ -27,9 +27,11 @@ four SDKs build the identical byte string, so a bundle signed by any SDK
 verifies in every other.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from dataclasses import replace as _dataclass_replace
+from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from .bundle import BundleAuthority, SchemaPinTrustBundle
 from .core import SchemaPinCore
@@ -42,6 +44,9 @@ BUNDLE_VERSION_SIGNED = "1.4"
 #: Sentinel "domain" used to key bundle-authority pins in a ``KeyPinStore``.
 #: Authorities are pinned by ``kid``, independent of any tool domain.
 BUNDLE_AUTHORITY_PIN_DOMAIN = "_bundle_authority"
+
+#: How far in the future ``signed_at`` may lie when a maximum age is enforced.
+BUNDLE_SIGNED_AT_SKEW_SECONDS = 300
 
 _DOCUMENT_OPTIONAL_FIELDS = ("developer_name", "contact", "revocation_endpoint")
 
@@ -74,9 +79,9 @@ class BundleVerification:
     first_use: bool
 
 
-def _normalize_document(doc: Dict[str, Any]) -> Dict[str, Any]:
+def _normalize_document(doc: dict[str, Any]) -> dict[str, Any]:
     """Project a bundled discovery entry onto the signed field set."""
-    out: Dict[str, Any] = {
+    out: dict[str, Any] = {
         "domain": doc.get("domain", ""),
         "schema_version": doc.get("schema_version", ""),
         "public_key_pem": doc.get("public_key_pem", ""),
@@ -89,8 +94,8 @@ def _normalize_document(doc: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def _signing_value(bundle: SchemaPinTrustBundle) -> Dict[str, Any]:
-    obj: Dict[str, Any] = {
+def _signing_value(bundle: SchemaPinTrustBundle) -> dict[str, Any]:
+    obj: dict[str, Any] = {
         "schemapin_bundle_version": bundle.schemapin_bundle_version,
         "created_at": bundle.created_at,
         "documents": [_normalize_document(d) for d in bundle.documents],
@@ -111,7 +116,7 @@ def _signing_bytes(bundle: SchemaPinTrustBundle) -> bytes:
     return SchemaPinCore.canonicalize_schema(_signing_value(bundle)).encode("utf-8")
 
 
-def _duplicate_domain(bundle: SchemaPinTrustBundle) -> Optional[str]:
+def _duplicate_domain(bundle: SchemaPinTrustBundle) -> str | None:
     seen: set = set()
     for d in bundle.documents:
         domain = d.get("domain")
@@ -153,7 +158,7 @@ def sign_trust_bundle(
     private_key_pem: str,
     kid: str,
     signed_at: str,
-    expires_at: Optional[str] = None,
+    expires_at: str | None = None,
 ) -> SchemaPinTrustBundle:
     """Sign a trust bundle with a bundle-authority key.
 
@@ -193,6 +198,7 @@ def verify_trust_bundle(
     bundle: SchemaPinTrustBundle,
     authority_pin_store: KeyPinStore,
     allow_first_use: bool = False,
+    max_age_seconds: int | None = None,
 ) -> BundleVerification:
     """Verify a signed trust bundle against the authority allow-list.
 
@@ -201,7 +207,11 @@ def verify_trust_bundle(
     1. require ``bundle_authority`` + ``signature`` (else ``BUNDLE_UNSIGNED``);
     2. reject duplicate domains (``DISCOVERY_INVALID``);
     3. reject when ``expires_at`` is in the past or unparseable
-       (``BUNDLE_EXPIRED``);
+       (``BUNDLE_EXPIRED``); when ``max_age_seconds`` is given, also reject
+       when ``signed_at`` is missing, unparseable, older than
+       ``max_age_seconds`` or more than 300 s in the future
+       (``BUNDLE_EXPIRED``) -- use it to bound how stale a replayed bundle,
+       and the revocations it carries, can be;
     4. look the authority's key fingerprint up by ``kid`` in
        ``authority_pin_store``: a different pinned key is
        ``KEY_PIN_MISMATCH``; an unknown ``kid`` is
@@ -247,6 +257,29 @@ def verify_trust_bundle(
             raise BundleVerificationError(
                 ErrorCode.BUNDLE_EXPIRED,
                 f"trust bundle expired at {bundle.expires_at}",
+            )
+
+    if max_age_seconds is not None:
+        signed = (
+            _parse_rfc3339(bundle.signed_at) if bundle.signed_at is not None else None
+        )
+        if signed is None:
+            raise BundleVerificationError(
+                ErrorCode.BUNDLE_EXPIRED,
+                f"missing or unparseable signed_at {bundle.signed_at!r}; "
+                f"a maximum bundle age is enforced",
+            )
+        now = datetime.now(timezone.utc)
+        if now - signed > timedelta(seconds=max_age_seconds):
+            raise BundleVerificationError(
+                ErrorCode.BUNDLE_EXPIRED,
+                f"trust bundle signed at {bundle.signed_at} is older than "
+                f"the maximum age of {max_age_seconds} seconds",
+            )
+        if signed - now > timedelta(seconds=BUNDLE_SIGNED_AT_SKEW_SECONDS):
+            raise BundleVerificationError(
+                ErrorCode.BUNDLE_EXPIRED,
+                f"trust bundle signed_at {bundle.signed_at} is in the future",
             )
 
     try:
@@ -295,8 +328,8 @@ def _bundle_timestamp(bundle: SchemaPinTrustBundle) -> str:
 
 
 def _merge_rank(
-    bundle: SchemaPinTrustBundle, precedence: Optional[Sequence[str]]
-) -> Tuple[int, datetime]:
+    bundle: SchemaPinTrustBundle, precedence: Sequence[str] | None
+) -> tuple[int, datetime]:
     """Higher tuple wins: (authority precedence, parsed timestamp)."""
     kid = bundle.bundle_authority.kid if bundle.bundle_authority else None
     rank = 0
@@ -311,8 +344,8 @@ def _merge_rank(
 
 
 def merge_trust_bundles(
-    bundles: List[SchemaPinTrustBundle],
-    authority_precedence: Optional[Sequence[str]] = None,
+    bundles: list[SchemaPinTrustBundle],
+    authority_precedence: Sequence[str] | None = None,
 ) -> SchemaPinTrustBundle:
     """Merge trust bundles, deduplicating discovery + revocation documents by
     domain.
@@ -324,6 +357,11 @@ def merge_trust_bundles(
     ``created_at``) second. Unparseable timestamps rank oldest, so a bundle
     cannot win a merge by claiming a bogus future date.
 
+    Revocations are never dropped by a merge: for each domain the winning
+    revocation document is kept and the ``revoked_keys`` of every
+    lower-ranked document for that domain are appended to it (rank order,
+    skipping fingerprints already present), so the result is the union.
+
     Merge only bundles you have already verified with
     :func:`verify_trust_bundle`.
 
@@ -332,9 +370,9 @@ def merge_trust_bundles(
     newest source timestamp. Re-sign it with :func:`sign_trust_bundle`
     before redistribution.
     """
-    docs: Dict[str, Any] = {}  # domain -> (rank, document)
-    revs: Dict[str, Any] = {}  # domain -> (rank, RevocationDocument)
-    newest_ts: Optional[datetime] = None
+    docs: dict[str, Any] = {}  # domain -> (rank, document)
+    revs: dict[str, list[Any]] = {}  # domain -> [(rank, RevocationDocument)]
+    newest_ts: datetime | None = None
     newest_raw = ""
 
     for b in bundles:
@@ -348,13 +386,23 @@ def merge_trust_bundles(
             if existing is None or existing[0] < rank:
                 docs[domain] = (rank, d)
         for r in b.revocations:
-            existing = revs.get(r.domain)
-            if existing is None or existing[0] < rank:
-                revs[r.domain] = (rank, r)
+            revs.setdefault(r.domain, []).append((rank, r))
 
     documents = [v[1] for v in docs.values()]
     documents.sort(key=lambda d: d.get("domain", ""))
-    revocations = [v[1] for v in revs.values()]
+    revocations = []
+    for candidates in revs.values():
+        # Stable sort: highest rank first, earlier input bundle first on ties.
+        ordered = sorted(candidates, key=lambda c: c[0], reverse=True)
+        winner = ordered[0][1]
+        keys = []
+        seen = set()
+        for _, doc in ordered:
+            for key in doc.revoked_keys:
+                if key.fingerprint not in seen:
+                    seen.add(key.fingerprint)
+                    keys.append(key)
+        revocations.append(_dataclass_replace(winner, revoked_keys=keys))
     revocations.sort(key=lambda r: r.domain)
 
     return SchemaPinTrustBundle(
@@ -366,12 +414,12 @@ def merge_trust_bundles(
 
 
 def build_trust_bundle_request(
-    domain: Optional[str] = None, id: Any = None
-) -> Dict[str, Any]:
+    domain: str | None = None, id: Any = None
+) -> dict[str, Any]:
     """Build a ``schemapin/trustBundle`` JSON-RPC request. ``domain`` optionally
     scopes the request to a single provider; omit for "send your whole bundle".
     """
-    params: Dict[str, Any] = {"domain": domain} if domain is not None else {}
+    params: dict[str, Any] = {"domain": domain} if domain is not None else {}
     return {
         "jsonrpc": "2.0",
         "method": "schemapin/trustBundle",
@@ -382,7 +430,7 @@ def build_trust_bundle_request(
 
 def build_trust_bundle_response(
     bundle: SchemaPinTrustBundle, id: Any = None
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Build a ``schemapin/trustBundle`` JSON-RPC response carrying a bundle."""
     return {
         "jsonrpc": "2.0",
@@ -392,7 +440,7 @@ def build_trust_bundle_response(
 
 
 def parse_trust_bundle_response(
-    response: Dict[str, Any],
+    response: dict[str, Any],
 ) -> SchemaPinTrustBundle:
     """Extract the bundle from a ``schemapin/trustBundle`` JSON-RPC response."""
     result = response.get("result")

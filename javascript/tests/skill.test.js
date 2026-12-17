@@ -995,12 +995,18 @@ describe('signed signature document (SP-1)', () => {
         assert.match(r.error_message, /skill_hash/);
     }));
 
-    it('still verifies legacy 1.3 documents with a warning', () => withTmp((dir) => {
+    it('rejects legacy 1.3 documents unless allowLegacySignatures is set', () => withTmp((dir) => {
         const { privateKey, publicKey } = makeKeypair();
         const skillDir = join(dir, 'skill');
         createSkillDir(skillDir, { 'SKILL.md': '# hi', 'sub/x.txt': 'x' });
         signLegacyV13(skillDir, privateKey, 'example.com');
-        const r = verifySkillOffline(skillDir, makeDiscovery(publicKey), null, null, null, null, 'example.com');
+        const store = new KeyPinStore();
+        const rejected = verifySkillOffline(skillDir, makeDiscovery(publicKey), null, null, store, null, 'example.com');
+        assert.equal(rejected.valid, false);
+        assert.equal(rejected.error_code, ErrorCode.SIGNATURE_INVALID);
+        assert.match(rejected.error_message, /allowLegacySignatures/);
+        assert.equal(store.check('skill', 'example.com', 'sha256:any'), 'first_use', 'nothing may be pinned');
+        const r = verifySkillOffline(skillDir, makeDiscovery(publicKey), null, null, null, null, 'example.com', false, true);
         assert.equal(r.valid, true);
         assert.ok(r.warnings.includes('legacy_signature_format'));
         const sig = loadSignature(skillDir);

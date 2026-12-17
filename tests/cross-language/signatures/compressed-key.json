@@ -1,0 +1,7 @@
+{
+  "description": "The test-only signing key encoded as a compressed-point SubjectPublicKeyInfo. The fingerprint of a key is SHA-256 over its uncompressed-point SPKI DER, so both encodings MUST yield `fingerprint`. SDKs that accept compressed points (Python, JavaScript, Rust) must report that fingerprint and verify the schema signature vector with the compressed PEM; SDKs that reject compressed points at parse (Go) must reject it outright and never report a different fingerprint.",
+  "public_key_pem_uncompressed": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdaZK0oMLh47IvVYYe8bP2g2ko4c0\nJUmPmN2ecEQreZ9u8oTd0dzrdZRiFDuKcYPGqjSJNCIl/aE5ebj7SRXxjQ==\n-----END PUBLIC KEY-----\n",
+  "public_key_pem_compressed": "-----BEGIN PUBLIC KEY-----\nMDkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDIgADdaZK0oMLh47IvVYYe8bP2g2ko4c0\nJUmPmN2ecEQreZ8=\n-----END PUBLIC KEY-----\n",
+  "fingerprint": "sha256:bbdd8a900c49dbc8600300a54422f79f24f45977c09907a09e0072528d903c13",
+  "compressed_spki_sha256": "132cef56c880751fe61dac18125cdad610c8d7bf73a56cb7c824c66b7cbc5224"
+}

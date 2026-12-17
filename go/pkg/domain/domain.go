@@ -68,3 +68,53 @@ func IsValidDomain(domain string) bool {
 	_, err := ValidateDomain(domain)
 	return err == nil
 }
+
+var endpointAuthorityRe = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]{1,5})?$`)
+
+// ValidateRevocationEndpoint checks that a discovery document's
+// revocation_endpoint may be fetched on behalf of domain. The endpoint must
+//
+//   - start with exactly "https://"
+//   - contain no ASCII control characters, spaces or backslashes
+//   - have an authority (the text up to the first "/", "?" or "#") of the
+//     form host or host:port with no userinfo
+//   - name a host that passes ValidateDomain and is domain itself or a
+//     subdomain of it
+//
+// Callers MUST NOT fetch an endpoint that fails this check: an unconstrained
+// endpoint lets a discovery document steer the verifier at arbitrary hosts.
+func ValidateRevocationEndpoint(endpoint, domain string) error {
+	normalizedDomain, err := ValidateDomain(domain)
+	if err != nil {
+		return err
+	}
+	const scheme = "https://"
+	if !strings.HasPrefix(endpoint, scheme) {
+		return fmt.Errorf("%w: revocation_endpoint must be an https:// URL", ErrInvalidDomain)
+	}
+	for i := 0; i < len(endpoint); i++ {
+		c := endpoint[i]
+		if c <= 0x20 || c == 0x7f || c == '\\' {
+			return fmt.Errorf("%w: revocation_endpoint contains a control character, space or backslash", ErrInvalidDomain)
+		}
+	}
+	authority := endpoint[len(scheme):]
+	if i := strings.IndexAny(authority, "/?#"); i >= 0 {
+		authority = authority[:i]
+	}
+	if !endpointAuthorityRe.MatchString(authority) {
+		return fmt.Errorf("%w: revocation_endpoint has an invalid authority %q", ErrInvalidDomain, authority)
+	}
+	host := authority
+	if i := strings.IndexByte(host, ':'); i >= 0 {
+		host = host[:i]
+	}
+	host, err = ValidateDomain(host)
+	if err != nil {
+		return fmt.Errorf("revocation_endpoint host: %w", err)
+	}
+	if host != normalizedDomain && !strings.HasSuffix(host, "."+normalizedDomain) {
+		return fmt.Errorf("%w: revocation_endpoint host %q is not %q or a subdomain of it", ErrInvalidDomain, host, normalizedDomain)
+	}
+	return nil
+}

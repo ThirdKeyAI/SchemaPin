@@ -14,8 +14,8 @@ ignore both fields and continue to work unchanged.
 - **Signature expiration (`expires_at`)** — `SkillSigner.sign_with_options(...)`
   with a `SignOptions(expires_in=timedelta(...))` writes an `expires_at`
   timestamp into `.schemapin.sig` (and bumps `schemapin_version` to `"1.4"`).
-  Verifiers past the expiration emit a `signature_expired` warning but stay
-  `valid=True` (degraded, not failed). The `VerificationResult` gains
+  The field is covered by the signature. Verifiers past the expiration fail
+  with `SIGNATURE_EXPIRED` unless the caller passes `allow_expired=True`. The `VerificationResult` gains
   `expired: bool` and `expires_at: Optional[str]` fields. See the
   [Signature Expiration guide](https://docs.schemapin.org/signature-expiration/).
 - **DNS TXT cross-verification** — `_schemapin.{domain}` TXT records of the
@@ -88,6 +88,10 @@ schemapin-keygen --type rsa --key-size 4096 --output-dir ./keys
 # Generate keys in DER format
 schemapin-keygen --type ecdsa --format der --prefix mykeys
 ```
+
+The private key file is created with mode `0600` and is never written through
+a symlink. `schemapin-keygen` refuses to overwrite an existing private key
+file; pass `--force` to replace it.
 
 ### Schema Signing (`schemapin-sign`)
 

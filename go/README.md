@@ -1,6 +1,6 @@
 # SchemaPin Go Implementation
 
-**Version:** v1.4.0-alpha.1 (additive: signature expiration + DNS TXT cross-verification)
+**Version:** v2.0.0
 
 A Go implementation of the SchemaPin cryptographic protocol for ensuring the integrity and authenticity of tool schemas used by AI agents.
 
@@ -10,13 +10,13 @@ SchemaPin prevents "MCP Rug Pull" attacks through digital signatures and Trust-O
 
 ## v1.4-alpha additions
 
-Two additive features land in `v1.4.0-alpha.1`. Both are optional and v1.3 verifiers ignore them.
+Two additive features arrived in v1.4. Both are optional and v1.3 verifiers ignore them.
 
 ### Signature expiration
 
-Skill signatures may carry an optional RFC 3339 `expires_at` field. Verifiers
-treat past-expiration signatures as **degraded** (warning emitted) rather than
-failing — see [the canonical guide](https://docs.schemapin.org/signature-expiration/).
+Skill signatures may carry an optional RFC 3339 `expires_at` field. The field is
+covered by the signature, and verifiers fail past the expiration with
+`SIGNATURE_EXPIRED` unless the caller opts in to `AllowExpired` — see [the canonical guide](https://docs.schemapin.org/signature-expiration/).
 
 ```go
 import "time"
@@ -245,7 +245,10 @@ Key pinning with BoltDB storage.
 keyPinning, err := pinning.NewKeyPinning(dbPath, pinning.PinningModeInteractive, handler)
 
 // Pin and verify keys
+// PinKey is insert-only: it fails with pinning.ErrKeyAlreadyPinned when a
+// different key is already pinned. Use ReplacePinnedKey to accept a key change.
 err = keyPinning.PinKey(toolID, publicKeyPEM, domain, developerName)
+err = keyPinning.ReplacePinnedKey(toolID, newPublicKeyPEM, domain, developerName)
 isPinned := keyPinning.IsKeyPinned(toolID)
 pinnedKeys, err := keyPinning.ListPinnedKeys()
 ```

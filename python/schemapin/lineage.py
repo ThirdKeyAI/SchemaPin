@@ -16,7 +16,7 @@ are refused.
 import json
 import re
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
 
 from .skill import _is_legacy_version
 
@@ -30,13 +30,13 @@ class LineageRecord:
     """Latest accepted lineage state for a ``tool_id@domain``."""
 
     skill_hash: str
-    schema_version: Optional[str] = None
+    schema_version: str | None = None
 
 
 _SEMVER_RE = re.compile(r"^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?")
 
 
-def _version_key(version: str) -> Optional[Tuple[int, int, int]]:
+def _version_key(version: str) -> tuple[int, int, int] | None:
     m = _SEMVER_RE.match(version)
     if m is None:
         return None
@@ -60,13 +60,13 @@ class LineageStore:
     """In-memory ``latest_known_hash`` store keyed by ``tool_id@domain``."""
 
     def __init__(self) -> None:
-        self._latest: Dict[str, LineageRecord] = {}
+        self._latest: dict[str, LineageRecord] = {}
 
     @staticmethod
     def _key(tool_id: str, domain: str) -> str:
         return f"{tool_id}@{domain}"
 
-    def get(self, tool_id: str, domain: str) -> Optional[LineageRecord]:
+    def get(self, tool_id: str, domain: str) -> LineageRecord | None:
         """Return the latest accepted record, or ``None``."""
         return self._latest.get(self._key(tool_id, domain))
 
@@ -75,7 +75,7 @@ class LineageStore:
         tool_id: str,
         domain: str,
         skill_hash: str,
-        schema_version: Optional[str] = None,
+        schema_version: str | None = None,
     ) -> None:
         """Pre-seed the latest accepted state (for example from a trusted manifest)."""
         self._latest[self._key(tool_id, domain)] = LineageRecord(skill_hash, schema_version)
@@ -84,7 +84,7 @@ class LineageStore:
         self,
         tool_id: str,
         domain: str,
-        signature_data: Dict[str, Any],
+        signature_data: dict[str, Any],
         require_chain: bool = True,
     ) -> str:
         """Check ``signature_data`` against the lineage and advance on success.

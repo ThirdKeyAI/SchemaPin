@@ -5,7 +5,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { KeyManager } from '../src/crypto.js';
-import { parseTxtRecord, verifyDnsMatch, txtRecordName } from '../src/dns.js';
+import { parseTxtRecord, selectTxtRecord, verifyDnsMatch, txtRecordName } from '../src/dns.js';
 
 // ---------------------------------------------------------------------------
 // parseTxtRecord
@@ -138,5 +138,34 @@ describe('verifyDnsMatch', () => {
             fingerprint: 'sha256:abc'
         };
         assert.throws(() => verifyDnsMatch({}, txt), /missing public_key_pem/);
+    });
+});
+
+describe('selectTxtRecord', () => {
+    const other = 'google-site-verification=abc';
+
+    it('accepts everything the parser accepts', () => {
+        for (const form of [
+            'v = schemapin1; fp = sha256:abc',
+            'V=schemapin1; FP=sha256:abc',
+            'fp=sha256:abc;v=schemapin1'
+        ]) {
+            assert.equal(parseTxtRecord(form).fingerprint, 'sha256:abc');
+            assert.equal(selectTxtRecord([other, form]).fingerprint, 'sha256:abc', form);
+        }
+    });
+
+    it('returns null when only unrelated records exist', () => {
+        assert.equal(selectTxtRecord([other]), null);
+        assert.equal(selectTxtRecord([]), null);
+    });
+
+    it('throws on a malformed SchemaPin record instead of reporting absence', () => {
+        assert.throws(() => selectTxtRecord([other, 'v=schemapin1; kid=x']));
+    });
+
+    it('prefers a later valid record over an earlier malformed one', () => {
+        const record = selectTxtRecord(['v=schemapin9; fp=sha256:abc', 'v=schemapin1; fp=sha256:def']);
+        assert.equal(record.fingerprint, 'sha256:def');
     });
 });

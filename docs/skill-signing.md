@@ -94,7 +94,7 @@ After signing, `.schemapin.sig` contains:
 
 | Field | Description |
 |-------|-------------|
-| `schemapin_version` | Format version. `1.4` = signed document (current); `1.3` = legacy root-hash-only signature (verify only) |
+| `schemapin_version` | Format version. `1.4` = signed document (current); `1.3` = legacy root-hash-only signature (verify only, and only with the explicit `allow_legacy_signatures` opt-in) |
 | `skill_name` | Name of the skill (from directory name or frontmatter) |
 | `skill_hash` | `sha256:` + hex of the root hash (see below); verifiers recompute and compare it |
 | `signature` | Base64 DER ECDSA P-256 signature over the canonical signature document with `signature` set to `""` |
@@ -135,6 +135,10 @@ else:
 ```
 
 Always pass `domain`: the signature's own `domain` field is display-only, and a mismatch is a hard `DOMAIN_MISMATCH` failure. Expired signatures fail with `SIGNATURE_EXPIRED` unless you pass `allow_expired=True`. The pin is written only after the signature verified.
+
+**Legacy `1.3` signatures are refused by default.** A `schemapin_version: "1.3"` document signs only the root hash, and the version field that selects that format is itself unsigned. Verification of such a document fails with `SIGNATURE_INVALID` unless the caller opts in: `allow_legacy_signatures=True` (Python), the trailing `allowLegacySignatures` argument (JavaScript), `VerifyOptions.AllowLegacySignatures` / `ResolverOptions.AllowLegacySignatures` (Go), `VerifyOptions { allow_legacy_signatures: true, .. }` / `ResolverOptions` (Rust), or `--allow-legacy-signatures` on the Python `schemapin-verify --skill` CLI. With the opt-in the result still carries a `legacy_signature_format` warning. The better fix is to re-sign the skill.
+
+**Size limits.** A skill may hold at most 10 000 files and 256 MiB in total, and `.schemapin.sig` at most 8 MiB. The limits are checked before file content is read, for both the current and the legacy format.
 
 **Pass a `revocation_doc`** to fail closed when a publisher has rotated keys. Skill verification honours the same combined inline + standalone revocation rules as schema verification — see the [Revocation guide](revocation.md) for fetching, parsing, and operational guidance.
 

@@ -58,9 +58,14 @@ func (r *WellKnownResolver) ResolveDiscovery(domain string) (*discovery.WellKnow
 
 // ResolveRevocation fetches revocation from the discovery's revocation_endpoint.
 // A declared endpoint that cannot be fetched is an error (callers fail closed).
-func (r *WellKnownResolver) ResolveRevocation(domain string, disc *discovery.WellKnownResponse) (*revocation.RevocationDocument, error) {
+// The endpoint must be an https URL on domain or one of its subdomains; any
+// other endpoint is an error and is never fetched.
+func (r *WellKnownResolver) ResolveRevocation(domainName string, disc *discovery.WellKnownResponse) (*revocation.RevocationDocument, error) {
 	if disc == nil || disc.RevocationEndpoint == "" {
 		return nil, nil
+	}
+	if err := domain.ValidateRevocationEndpoint(disc.RevocationEndpoint, domainName); err != nil {
+		return nil, err
 	}
 	doc, err := revocation.FetchRevocationDocument(context.Background(), disc.RevocationEndpoint)
 	if err != nil {

@@ -60,3 +60,31 @@ fn non_p256_public_keys_rejected() {
         );
     }
 }
+
+#[test]
+fn compressed_point_key_has_the_same_fingerprint() {
+    #[derive(serde::Deserialize)]
+    struct Compressed {
+        public_key_pem_uncompressed: String,
+        public_key_pem_compressed: String,
+        fingerprint: String,
+    }
+    let text = std::fs::read_to_string("../tests/cross-language/signatures/compressed-key.json")
+        .expect("fixture present");
+    let c: Compressed = serde_json::from_str(&text).unwrap();
+    assert_ne!(c.public_key_pem_compressed, c.public_key_pem_uncompressed);
+    assert_eq!(
+        calculate_key_id(&c.public_key_pem_uncompressed).unwrap(),
+        c.fingerprint
+    );
+    // The fingerprint is defined over the uncompressed-point SPKI, so the
+    // encoding a publisher happened to use must not change it.
+    assert_eq!(
+        calculate_key_id(&c.public_key_pem_compressed).unwrap(),
+        c.fingerprint
+    );
+    let v = load_vector();
+    assert_eq!(c.fingerprint, v.key_fingerprint);
+    let digest = hash_canonical(&v.canonical);
+    assert!(verify_signature(&c.public_key_pem_compressed, &digest, &v.signature).unwrap());
+}

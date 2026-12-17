@@ -34,10 +34,21 @@ If multiple TXT records exist at `_schemapin.{domain}`, the parser selects the f
 
 | State | Effect |
 |-------|--------|
-| **Absent** (no `_schemapin.{domain}` TXT record) | No effect — DNS TXT is purely additive |
+| **Absent** (no `_schemapin.{domain}` TXT record) | The cross-check **does not run** — this is not a pass (see below) |
 | **Present and matching** (TXT `fp` equals SHA-256 of `discovery.public_key_pem`) | Verification succeeds; absence of mismatch is the trust signal |
 | **Present and mismatching** | Hard failure with `DOMAIN_MISMATCH` error code |
 | **Present and malformed** (missing `v` or `fp`, wrong `fp` format, unknown version) | Hard failure with `DISCOVERY_INVALID` |
+
+### An absent record means the check did not run
+
+Absence is fail-open. A missing record, a stripped answer and a resolver that hides the record all look the same to the verifier: the fetch function returns `None` (Rust `Ok(None)`, Python `None`, JavaScript `null`, Go `(nil, nil)`), and verification proceeds exactly as if DNS TXT did not exist.
+
+Two consequences:
+
+- **Nothing fetches the record for you.** No resolver, discovery helper or `verify_*` function calls `fetch_dns_txt` / `fetchDnsTxt` / `FetchDnsTxt`. The cross-check only happens when your code performs the lookup and passes the record to a `*_with_dns` function.
+- **If you require DNS anchoring, treat `None` as a failure.** Reject the verification in your own code when the fetch returns no record for a domain that is supposed to publish one. Passing `None` on is a decision to skip the check.
+
+When several TXT records exist at `_schemapin.{domain}`, the first one the record parser accepts is used (so `v = schemapin1` and `V=schemapin1` are found, not only the literal `v=schemapin1`); a record that mentions `schemapin` but does not parse is reported as malformed.
 
 The mismatch case is fail-closed because a publisher who *intentionally* published a TXT record has signaled that DNS is part of their trust chain. A divergence between DNS and `.well-known` indicates compromise of one of the two channels — and there's no way for the verifier to tell which is authentic. Better to refuse than to guess.
 
@@ -97,7 +108,7 @@ Enable the feature in your `Cargo.toml`:
 
 ```toml
 [dependencies]
-schemapin = { version = "1.4.0-alpha.1", features = ["dns"] }
+schemapin = { version = "2.0.0", features = ["dns"] }
 ```
 
 ### Parsing a TXT record
@@ -154,7 +165,7 @@ if !result.valid {
 }
 ```
 
-When `dns_txt = None`, `verify_skill_offline_with_dns` behaves identically to `verify_skill_offline` — the cross-check is only applied when a record is provided. This lets callers fail closed on missing TXT (compute `dns_txt` from a successful lookup; treat `Ok(None)` as "no record published, proceed without cross-check") or fail closed on absent records by their own policy (treat `Ok(None)` as a verification failure at the caller layer).
+When `dns_txt = None`, `verify_skill_offline_with_dns` behaves identically to `verify_skill_offline` — the cross-check is only applied when a record is provided. Callers choose the policy for an absent record: proceed without the cross-check (`Ok(None)` passed through — the check does not run), or, when DNS anchoring is required, treat `Ok(None)` as a verification failure before calling the verifier.
 
 ### Async DNS fetch (with `dns` feature)
 
@@ -165,7 +176,7 @@ use schemapin::dns::fetch_dns_txt;
 let txt = fetch_dns_txt("example.com").await?;
 //          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 //          Ok(Some(record)) — record present and parseable
-//          Ok(None)         — no _schemapin TXT record exists
+//          Ok(None)         — no _schemapin TXT record exists: the check did NOT run
 //          Err(_)           — DNS resolution error or malformed record
 ```
 

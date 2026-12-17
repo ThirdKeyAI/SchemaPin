@@ -27,7 +27,7 @@ import hashlib
 import json
 import math
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 #: Largest integer magnitude accepted by the canonicalizer (2**53 - 1).
 MAX_SAFE_INTEGER = 9007199254740991
@@ -50,7 +50,7 @@ class CanonicalizationError(ValueError):
 
 
 def _canonical_string(value: str) -> str:
-    out: List[str] = ['"']
+    out: list[str] = ['"']
     for ch in value:
         cp = ord(ch)
         if 0xD800 <= cp <= 0xDFFF:
@@ -118,7 +118,7 @@ def _canonical_number(value: Any) -> str:
     raise CanonicalizationError(f"unsupported numeric type {type(value).__name__}")
 
 
-def _canonical_value(value: Any, out: List[str]) -> None:
+def _canonical_value(value: Any, out: list[str]) -> None:
     if value is None:
         out.append("null")
     elif value is True:
@@ -127,7 +127,7 @@ def _canonical_value(value: Any, out: List[str]) -> None:
         out.append("false")
     elif isinstance(value, str):
         out.append(_canonical_string(value))
-    elif isinstance(value, (int, float)):
+    elif isinstance(value, int | float):
         out.append(_canonical_number(value))
     elif isinstance(value, dict):
         out.append("{")
@@ -145,7 +145,7 @@ def _canonical_value(value: Any, out: List[str]) -> None:
             out.append(":")
             _canonical_value(value[key], out)
         out.append("}")
-    elif isinstance(value, (list, tuple)):
+    elif isinstance(value, list | tuple):
         out.append("[")
         for i, item in enumerate(value):
             if i:
@@ -158,8 +158,8 @@ def _canonical_value(value: Any, out: List[str]) -> None:
         )
 
 
-def _reject_duplicate_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
-    result: Dict[str, Any] = {}
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
     for key, val in pairs:
         if key in result:
             raise CanonicalizationError(f"duplicate object key {key!r}")
@@ -238,7 +238,7 @@ class SchemaPinCore:
         (duplicate keys cannot occur in a ``dict``; non-finite or oversized
         numbers, lone surrogates and non-JSON types are rejected).
         """
-        out: List[str] = []
+        out: list[str] = []
         _canonical_value(schema, out)
         return "".join(out)
 

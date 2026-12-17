@@ -2,7 +2,31 @@
  * Interactive key pinning interface for user prompts and decisions.
  */
 
-import { createHash } from 'crypto';
+import * as readline from 'node:readline';
+import { KeyManager } from './crypto.js';
+
+// eslint-disable-next-line no-control-regex
+const DISPLAY_UNSAFE_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/g;
+
+/**
+ * Make an untrusted string safe to print in a terminal prompt.
+ *
+ * Tool ids, domains, developer names and similar values come from discovery
+ * documents and tool metadata. Every C0/C1 control character, DEL, U+2028
+ * and U+2029 is replaced with its visible `\xNN` / `\uNNNN` escape so the
+ * value cannot move the cursor, recolor text or forge extra prompt lines.
+ *
+ * @param {*} value
+ * @returns {string}
+ */
+export function sanitizeForDisplay(value) {
+    return String(value).replace(DISPLAY_UNSAFE_RE, (ch) => {
+        const code = ch.charCodeAt(0);
+        return code <= 0xff
+            ? `\\x${code.toString(16).padStart(2, '0')}`
+            : `\\u${code.toString(16).padStart(4, '0')}`;
+    });
+}
 
 /**
  * Types of interactive prompts for key pinning.
@@ -111,14 +135,9 @@ export class InteractiveHandler {
 export class ConsoleInteractiveHandler extends InteractiveHandler {
     constructor() {
         super();
-        // For Node.js readline interface
-        this.readline = null;
-        try {
-            const readline = require('readline');
-            this.readline = readline;
-        } catch (e) {
-            // Browser environment or readline not available
-        }
+        // Node.js readline interface. Set to null to disable prompting
+        // (every prompt then resolves to REJECT).
+        this.readline = readline;
     }
 
     /**
@@ -155,20 +174,20 @@ export class ConsoleInteractiveHandler extends InteractiveHandler {
      */
     displayKeyInfo(keyInfo) {
         const infoLines = [
-            `Fingerprint: ${keyInfo.fingerprint}`,
-            `Domain: ${keyInfo.domain}`
+            `Fingerprint: ${sanitizeForDisplay(keyInfo.fingerprint)}`,
+            `Domain: ${sanitizeForDisplay(keyInfo.domain)}`
         ];
 
         if (keyInfo.developerName) {
-            infoLines.push(`Developer: ${keyInfo.developerName}`);
+            infoLines.push(`Developer: ${sanitizeForDisplay(keyInfo.developerName)}`);
         }
 
         if (keyInfo.pinnedAt) {
-            infoLines.push(`Pinned: ${keyInfo.pinnedAt}`);
+            infoLines.push(`Pinned: ${sanitizeForDisplay(keyInfo.pinnedAt)}`);
         }
 
         if (keyInfo.lastVerified) {
-            infoLines.push(`Last Verified: ${keyInfo.lastVerified}`);
+            infoLines.push(`Last Verified: ${sanitizeForDisplay(keyInfo.lastVerified)}`);
         }
 
         if (keyInfo.isRevoked) {
@@ -184,7 +203,7 @@ export class ConsoleInteractiveHandler extends InteractiveHandler {
      * @param {string} warning - Warning message
      */
     displaySecurityWarning(warning) {
-        console.log(`\n⚠️  SECURITY WARNING: ${warning}\n`);
+        console.log(`\n⚠️  SECURITY WARNING: ${sanitizeForDisplay(warning)}\n`);
     }
 
     /**
@@ -192,11 +211,11 @@ export class ConsoleInteractiveHandler extends InteractiveHandler {
      * @private
      */
     _displayFirstTimePrompt(context) {
-        console.log(`\nFirst-time key encounter for tool: ${context.toolId}`);
-        console.log(`Domain: ${context.domain}`);
+        console.log(`\nFirst-time key encounter for tool: ${sanitizeForDisplay(context.toolId)}`);
+        console.log(`Domain: ${sanitizeForDisplay(context.domain)}`);
 
         if (context.developerInfo) {
-            console.log(`Developer: ${context.developerInfo.developer_name || 'Unknown'}`);
+            console.log(`Developer: ${sanitizeForDisplay(context.developerInfo.developer_name || 'Unknown')}`);
         }
 
         if (context.newKey) {
@@ -213,8 +232,8 @@ export class ConsoleInteractiveHandler extends InteractiveHandler {
      * @private
      */
     _displayKeyChangePrompt(context) {
-        console.log(`\n⚠️  KEY CHANGE DETECTED for tool: ${context.toolId}`);
-        console.log(`Domain: ${context.domain}`);
+        console.log(`\n⚠️  KEY CHANGE DETECTED for tool: ${sanitizeForDisplay(context.toolId)}`);
+        console.log(`Domain: ${sanitizeForDisplay(context.domain)}`);
 
         if (context.currentKey) {
             console.log('\nCurrently Pinned Key:');
@@ -235,8 +254,8 @@ export class ConsoleInteractiveHandler extends InteractiveHandler {
      * @private
      */
     _displayRevokedKeyPrompt(context) {
-        console.log(`\n🚨 REVOKED KEY DETECTED for tool: ${context.toolId}`);
-        console.log(`Domain: ${context.domain}`);
+        console.log(`\n🚨 REVOKED KEY DETECTED for tool: ${sanitizeForDisplay(context.toolId)}`);
+        console.log(`Domain: ${sanitizeForDisplay(context.domain)}`);
 
         if (context.currentKey) {
             console.log('\nRevoked Key Information:');
@@ -306,7 +325,7 @@ export class ConsoleInteractiveHandler extends InteractiveHandler {
                     return defaultChoice;
                 }
                 
-                if (choice in choices) {
+                if (Object.hasOwn(choices, choice)) {
                     return choices[choice];
                 }
                 
@@ -352,12 +371,12 @@ export class CallbackInteractiveHandler extends InteractiveHandler {
      */
     displayKeyInfo(keyInfo) {
         const infoParts = [
-            `Fingerprint: ${keyInfo.fingerprint}`,
-            `Domain: ${keyInfo.domain}`
+            `Fingerprint: ${sanitizeForDisplay(keyInfo.fingerprint)}`,
+            `Domain: ${sanitizeForDisplay(keyInfo.domain)}`
         ];
 
         if (keyInfo.developerName) {
-            infoParts.push(`Developer: ${keyInfo.developerName}`);
+            infoParts.push(`Developer: ${sanitizeForDisplay(keyInfo.developerName)}`);
         }
 
         if (keyInfo.isRevoked) {
@@ -374,7 +393,7 @@ export class CallbackInteractiveHandler extends InteractiveHandler {
      */
     displaySecurityWarning(warning) {
         if (this.displayCallback) {
-            this.displayCallback(`SECURITY WARNING: ${warning}`);
+            this.displayCallback(`SECURITY WARNING: ${sanitizeForDisplay(warning)}`);
         }
     }
 }
@@ -524,10 +543,9 @@ export class InteractivePinningManager {
      * @private
      */
     _calculateKeyFingerprint(publicKeyPem) {
-        // This is a simplified version - in a real implementation,
-        // you'd want to properly parse the PEM and extract the DER bytes
-        const hash = createHash('sha256');
-        hash.update(publicKeyPem);
-        return `sha256:${hash.digest('hex')}`;
+        // The fingerprint shown to the user must be the real key fingerprint
+        // (the one used for pinning and revocation), so it can be compared
+        // against a value obtained out of band.
+        return KeyManager.calculateKeyFingerprint(publicKeyPem);
     }
 }

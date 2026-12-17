@@ -1,11 +1,32 @@
 """Interactive key pinning interface for user prompts and decisions."""
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Callable, Dict, Optional
 
 from .crypto import KeyManager
+
+
+def sanitize_for_display(value: object) -> str:
+    """Escape control characters in an untrusted string before display.
+
+    Tool ids, domains, developer names and similar values come from the
+    network. Every C0 control (including ESC, CR and LF), DEL, every C1
+    control and the U+2028 / U+2029 line separators is replaced with a
+    visible ``\\xNN`` / ``\\uNNNN`` escape so the value cannot move the
+    cursor, recolor the terminal or forge extra prompt lines.
+    """
+    out = []
+    for ch in str(value):
+        cp = ord(ch)
+        if cp < 0x20 or cp == 0x7F or 0x80 <= cp <= 0x9F:
+            out.append(f"\\x{cp:02x}")
+        elif cp in (0x2028, 0x2029):
+            out.append(f"\\u{cp:04x}")
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 class PromptType(Enum):
@@ -31,9 +52,9 @@ class KeyInfo:
     fingerprint: str
     pem_data: str
     domain: str
-    developer_name: Optional[str] = None
-    pinned_at: Optional[str] = None
-    last_verified: Optional[str] = None
+    developer_name: str | None = None
+    pinned_at: str | None = None
+    last_verified: str | None = None
     is_revoked: bool = False
 
 
@@ -43,10 +64,10 @@ class PromptContext:
     prompt_type: PromptType
     tool_id: str
     domain: str
-    current_key: Optional[KeyInfo] = None
-    new_key: Optional[KeyInfo] = None
-    developer_info: Optional[Dict[str, str]] = None
-    security_warning: Optional[str] = None
+    current_key: KeyInfo | None = None
+    new_key: KeyInfo | None = None
+    developer_info: dict[str, str] | None = None
+    security_warning: str | None = None
 
 
 class InteractiveHandler(ABC):
@@ -110,18 +131,18 @@ class ConsoleInteractiveHandler(InteractiveHandler):
     def display_key_info(self, key_info: KeyInfo) -> str:
         """Format key information for console display."""
         info_lines = [
-            f"Fingerprint: {key_info.fingerprint}",
-            f"Domain: {key_info.domain}",
+            f"Fingerprint: {sanitize_for_display(key_info.fingerprint)}",
+            f"Domain: {sanitize_for_display(key_info.domain)}",
         ]
 
         if key_info.developer_name:
-            info_lines.append(f"Developer: {key_info.developer_name}")
+            info_lines.append(f"Developer: {sanitize_for_display(key_info.developer_name)}")
 
         if key_info.pinned_at:
-            info_lines.append(f"Pinned: {key_info.pinned_at}")
+            info_lines.append(f"Pinned: {sanitize_for_display(key_info.pinned_at)}")
 
         if key_info.last_verified:
-            info_lines.append(f"Last Verified: {key_info.last_verified}")
+            info_lines.append(f"Last Verified: {sanitize_for_display(key_info.last_verified)}")
 
         if key_info.is_revoked:
             info_lines.append("⚠️  STATUS: REVOKED")
@@ -130,15 +151,16 @@ class ConsoleInteractiveHandler(InteractiveHandler):
 
     def display_security_warning(self, warning: str) -> None:
         """Display security warning to console."""
-        print(f"\n⚠️  SECURITY WARNING: {warning}\n")
+        print(f"\n⚠️  SECURITY WARNING: {sanitize_for_display(warning)}\n")
 
     def _display_first_time_prompt(self, context: PromptContext) -> None:
         """Display first-time key encounter prompt."""
-        print(f"\nFirst-time key encounter for tool: {context.tool_id}")
-        print(f"Domain: {context.domain}")
+        print(f"\nFirst-time key encounter for tool: {sanitize_for_display(context.tool_id)}")
+        print(f"Domain: {sanitize_for_display(context.domain)}")
 
         if context.developer_info:
-            print(f"Developer: {context.developer_info.get('developer_name', 'Unknown')}")
+            developer = context.developer_info.get('developer_name', 'Unknown')
+            print(f"Developer: {sanitize_for_display(developer)}")
 
         if context.new_key:
             print("\nNew Key Information:")
@@ -149,8 +171,8 @@ class ConsoleInteractiveHandler(InteractiveHandler):
 
     def _display_key_change_prompt(self, context: PromptContext) -> None:
         """Display key change prompt."""
-        print(f"\n⚠️  KEY CHANGE DETECTED for tool: {context.tool_id}")
-        print(f"Domain: {context.domain}")
+        print(f"\n⚠️  KEY CHANGE DETECTED for tool: {sanitize_for_display(context.tool_id)}")
+        print(f"Domain: {sanitize_for_display(context.domain)}")
 
         if context.current_key:
             print("\nCurrently Pinned Key:")
@@ -165,8 +187,8 @@ class ConsoleInteractiveHandler(InteractiveHandler):
 
     def _display_revoked_key_prompt(self, context: PromptContext) -> None:
         """Display revoked key prompt."""
-        print(f"\n🚨 REVOKED KEY DETECTED for tool: {context.tool_id}")
-        print(f"Domain: {context.domain}")
+        print(f"\n🚨 REVOKED KEY DETECTED for tool: {sanitize_for_display(context.tool_id)}")
+        print(f"Domain: {sanitize_for_display(context.domain)}")
 
         if context.current_key:
             print("\nRevoked Key Information:")
@@ -221,7 +243,7 @@ class CallbackInteractiveHandler(InteractiveHandler):
 
     def __init__(self,
                  prompt_callback: Callable[[PromptContext], UserDecision],
-                 display_callback: Optional[Callable[[str], None]] = None):
+                 display_callback: Callable[[str], None] | None = None):
         """
         Initialize callback handler.
 
@@ -239,12 +261,12 @@ class CallbackInteractiveHandler(InteractiveHandler):
     def display_key_info(self, key_info: KeyInfo) -> str:
         """Format key information for display."""
         info_parts = [
-            f"Fingerprint: {key_info.fingerprint}",
-            f"Domain: {key_info.domain}",
+            f"Fingerprint: {sanitize_for_display(key_info.fingerprint)}",
+            f"Domain: {sanitize_for_display(key_info.domain)}",
         ]
 
         if key_info.developer_name:
-            info_parts.append(f"Developer: {key_info.developer_name}")
+            info_parts.append(f"Developer: {sanitize_for_display(key_info.developer_name)}")
 
         if key_info.is_revoked:
             info_parts.append("STATUS: REVOKED")
@@ -254,13 +276,13 @@ class CallbackInteractiveHandler(InteractiveHandler):
     def display_security_warning(self, warning: str) -> None:
         """Display security warning via callback."""
         if self.display_callback:
-            self.display_callback(f"SECURITY WARNING: {warning}")
+            self.display_callback(f"SECURITY WARNING: {sanitize_for_display(warning)}")
 
 
 class InteractivePinningManager:
     """Manages interactive key pinning with user prompts."""
 
-    def __init__(self, handler: Optional[InteractiveHandler] = None):
+    def __init__(self, handler: InteractiveHandler | None = None):
         """
         Initialize interactive pinning manager.
 
@@ -270,9 +292,9 @@ class InteractivePinningManager:
         self.handler = handler or ConsoleInteractiveHandler()
 
     def create_key_info(self, public_key_pem: str, domain: str,
-                       developer_name: Optional[str] = None,
-                       pinned_at: Optional[str] = None,
-                       last_verified: Optional[str] = None,
+                       developer_name: str | None = None,
+                       pinned_at: str | None = None,
+                       last_verified: str | None = None,
                        is_revoked: bool = False) -> KeyInfo:
         """
         Create KeyInfo object from public key data.
@@ -305,7 +327,7 @@ class InteractivePinningManager:
 
     def prompt_first_time_key(self, tool_id: str, domain: str,
                              public_key_pem: str,
-                             developer_info: Optional[Dict[str, str]] = None) -> UserDecision:
+                             developer_info: dict[str, str] | None = None) -> UserDecision:
         """
         Prompt user for first-time key encounter.
 
@@ -333,8 +355,8 @@ class InteractivePinningManager:
 
     def prompt_key_change(self, tool_id: str, domain: str,
                          current_key_pem: str, new_key_pem: str,
-                         current_key_info: Optional[Dict[str, str]] = None,
-                         developer_info: Optional[Dict[str, str]] = None) -> UserDecision:
+                         current_key_info: dict[str, str] | None = None,
+                         developer_info: dict[str, str] | None = None) -> UserDecision:
         """
         Prompt user for key change.
 
@@ -374,7 +396,7 @@ class InteractivePinningManager:
 
     def prompt_revoked_key(self, tool_id: str, domain: str,
                           revoked_key_pem: str,
-                          key_info: Optional[Dict[str, str]] = None) -> UserDecision:
+                          key_info: dict[str, str] | None = None) -> UserDecision:
         """
         Prompt user for revoked key detection.
 

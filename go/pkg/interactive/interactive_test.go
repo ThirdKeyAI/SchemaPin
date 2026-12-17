@@ -1,6 +1,8 @@
 package interactive
 
 import (
+	"bufio"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -493,5 +495,132 @@ func BenchmarkDisplayKeyInfo(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_ = handler.DisplayKeyInfo(keyInfo)
+	}
+}
+
+func TestSanitizeForDisplay(t *testing.T) {
+	cases := map[string]string{
+		"plain-tool_1.example.com":   "plain-tool_1.example.com",
+		"Zoë Développeur 日本":         "Zoë Développeur 日本",
+		"tool\x1b[2J\x1b[31mTRUSTED": `tool\x1b[2J\x1b[31mTRUSTED`,
+		"a\r\nDomain: good.com":      `a\x0d\x0aDomain: good.com`,
+		"tab\there\x00\x7f":          `tab\x09here\x00\x7f`,
+		"c1\u0085\u009b":             `c1\u0085\u009b`,
+		"sep\u2028\u2029":            `sep\u2028\u2029`,
+		"bad\xffutf8":                `bad\xffutf8`,
+	}
+	for in, want := range cases {
+		if got := SanitizeForDisplay(in); got != want {
+			t.Errorf("SanitizeForDisplay(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestConsoleHandlerEscapesUntrustedKeyInfo(t *testing.T) {
+	handler := NewConsoleInteractiveHandler()
+	out := handler.DisplayKeyInfo(&KeyInfo{
+		Fingerprint:   "sha256:abc\x1b[1A",
+		Domain:        "evil.com\nDomain: good.com",
+		DeveloperName: "Dev\rTrusted Corp",
+	})
+	for _, r := range out {
+		if r != '\n' && (r < 0x20 || r == 0x7f) {
+			t.Fatalf("control character %q leaked into prompt output: %q", r, out)
+		}
+	}
+	if strings.Count(out, "\n") != 2 {
+		t.Fatalf("untrusted input forged an extra prompt line: %q", out)
+	}
+}
+
+// A keystroke that arrives after a prompt has timed out must not answer the
+// next prompt.
+func TestConsoleHandlerLateInputDoesNotAnswerNextPrompt(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	handler := &ConsoleInteractiveHandler{
+		reader:  bufio.NewReader(pr),
+		timeout: 50 * time.Millisecond,
+	}
+
+	// First prompt: nobody answers, so it times out and rejects.
+	decision, err := handler.getUserChoice(PromptTypeFirstTimeKey)
+	if err != nil || decision != UserDecisionReject {
+		t.Fatalf("timed-out prompt: got %v, %v", decision, err)
+	}
+
+	// The late answer to the first prompt arrives before the second prompt.
+	if _, err := pw.Write([]byte("a\n")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+
+	// Second prompt: the stale "a" must be discarded; the real answer wins.
+	handler.timeout = 2 * time.Second
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		_, _ = pw.Write([]byte("n\n"))
+	}()
+	decision, err = handler.getUserChoice(PromptTypeFirstTimeKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decision != UserDecisionNeverTrust {
+		t.Fatalf("second prompt answered by stale input: got %v, want %v", decision, UserDecisionNeverTrust)
+	}
+}
+
+// With no fresh answer, a stale line is dropped and the prompt times out.
+func TestConsoleHandlerStaleInputAloneTimesOut(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	handler := &ConsoleInteractiveHandler{
+		reader:  bufio.NewReader(pr),
+		timeout: 50 * time.Millisecond,
+	}
+	if decision, err := handler.getUserChoice(PromptTypeFirstTimeKey); err != nil || decision != UserDecisionReject {
+		t.Fatalf("timed-out prompt: got %v, %v", decision, err)
+	}
+	if _, err := pw.Write([]byte("a\n")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if decision, err := handler.getUserChoice(PromptTypeFirstTimeKey); err != nil || decision != UserDecisionReject {
+		t.Fatalf("stale input accepted: got %v, %v", decision, err)
+	}
+}
+
+func TestConsoleHandlerAnswersInTime(t *testing.T) {
+	handler := &ConsoleInteractiveHandler{
+		reader:  bufio.NewReader(strings.NewReader("bogus\na\n")),
+		timeout: 2 * time.Second,
+	}
+	decision, err := handler.getUserChoice(PromptTypeFirstTimeKey)
+	if err != nil || decision != UserDecisionAccept {
+		t.Fatalf("got %v, %v", decision, err)
+	}
+}
+
+// The read left outstanding by a timed-out prompt must not swallow the
+// answer to the next prompt (and must not race a second reader).
+func TestConsoleHandlerAnswerAfterTimedOutPromptIsDelivered(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	handler := &ConsoleInteractiveHandler{
+		reader:  bufio.NewReader(pr),
+		timeout: 50 * time.Millisecond,
+	}
+	if decision, err := handler.getUserChoice(PromptTypeFirstTimeKey); err != nil || decision != UserDecisionReject {
+		t.Fatalf("timed-out prompt: got %v, %v", decision, err)
+	}
+
+	handler.timeout = 2 * time.Second
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		_, _ = pw.Write([]byte("t\n"))
+	}()
+	decision, err := handler.getUserChoice(PromptTypeFirstTimeKey)
+	if err != nil || decision != UserDecisionAlwaysTrust {
+		t.Fatalf("got %v, %v; want %v", decision, err, UserDecisionAlwaysTrust)
 	}
 }

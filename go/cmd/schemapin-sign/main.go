@@ -131,7 +131,8 @@ func runSign(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return fmt.Errorf("failed to read metadata file: %w", err)
 		}
-		if err := json.Unmarshal(metadataData, &additionalMetadata); err != nil {
+		additionalMetadata, err = core.ParseSchemaObject(metadataData)
+		if err != nil {
 			return fmt.Errorf("failed to parse metadata file: %w", err)
 		}
 	}
@@ -211,8 +212,9 @@ func processStdin(privateKey *ecdsa.PrivateKey, metadata map[string]interface{})
 		return ProcessResult{}, fmt.Errorf("failed to read from stdin: %w", err)
 	}
 
-	var schema map[string]interface{}
-	if err := json.Unmarshal(stdinData, &schema); err != nil {
+	// Strict parse: duplicate keys and unsafe numbers are rejected.
+	schema, err := core.ParseSchemaObject(stdinData)
+	if err != nil {
 		return ProcessResult{}, fmt.Errorf("failed to parse JSON from stdin: %w", err)
 	}
 
@@ -339,8 +341,9 @@ func loadSchema(schemaPath string) (map[string]interface{}, error) {
 		return nil, fmt.Errorf("failed to read schema file: %w", err)
 	}
 
-	var schema map[string]interface{}
-	if err := json.Unmarshal(data, &schema); err != nil {
+	// Strict parse: duplicate keys and unsafe numbers are rejected.
+	schema, err := core.ParseSchemaObject(data)
+	if err != nil {
 		return nil, fmt.Errorf("failed to parse JSON schema: %w", err)
 	}
 
