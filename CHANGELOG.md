@@ -5,6 +5,24 @@ All notable changes to the SchemaPin project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.1] - 2026-12-17
+
+Rust crate only; the Python, JavaScript and Go packages stay at 1.3.0.
+
+### Security
+
+- `p256` 0.14 and `crypto-bigint` 0.7.6 or later, which clears
+  RUSTSEC-2026-0387 (timing variability in operations meant to be
+  constant-time). Key generation reads OS randomness through `p256` and
+  reports a failure as an error; the `rand` dependency is gone.
+
+### Changed
+
+- Minimum Rust version is 1.88, as required by the patched `crypto-bigint`.
+- `KeyManager` returns and takes `p256` 0.14 `SecretKey` and `PublicKey`
+  values. Code that passes these between SchemaPin and its own `p256` 0.13
+  needs `p256` 0.14 as well.
+
 ## [1.3.0] - 2026-02-14
 
 ### Added

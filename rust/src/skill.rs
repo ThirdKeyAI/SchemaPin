@@ -98,7 +98,7 @@ fn walk_sorted(
 
             let rel = path
                 .strip_prefix(base)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
             // Forward-slash normalize
             let rel_str = rel
                 .components()
