@@ -1,6 +1,6 @@
 """Key pinning storage and management for Trust-On-First-Use (TOFU).
 
-.. deprecated:: 1.4.0
+.. deprecated:: 2.0.0
     :class:`KeyPinning` is the legacy PEM-by-tool store used by
     :class:`~schemapin.utils.SchemaVerificationWorkflow`. New code should use
     :class:`~schemapin.verification.KeyPinStore` (fingerprint pins keyed by

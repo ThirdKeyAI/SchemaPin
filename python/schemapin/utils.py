@@ -38,7 +38,7 @@ class SchemaSigningWorkflow:
 class SchemaVerificationWorkflow:
     """High-level workflow for clients to verify schemas.
 
-    .. deprecated:: 1.4.0
+    .. deprecated:: 2.0.0
         Built on the legacy :class:`~schemapin.pinning.KeyPinning` store.
         Prefer :func:`~schemapin.verification.verify_schema_with_resolver`
         with a :class:`~schemapin.verification.KeyPinStore`, which pins by

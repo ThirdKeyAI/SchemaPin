@@ -7,7 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.4.0] - 2026-12-16
+## [2.0.0] - 2026-12-17
+
+The 1.4 work ships as 2.0.0 because it changes the Rust API and the
+default verification behavior in every language. Signatures it writes
+carry `schemapin_version: "1.4"`.
+
+### Breaking changes
+
+- Rust: `canonicalize::canonicalize_schema` returns `Result<String, Error>`,
+  and `SkillSignature` has new public fields (`expires_at`,
+  `schema_version`, `previous_hash`, `canonicalization`), so code that
+  builds it with a struct literal must set them.
+- Legacy `schemapin_version: "1.3"` skill signatures fail unless the caller
+  opts in, and an expired signature fails verification (details in the
+  security fixes below).
+
 
 ### Supported runtimes
 
@@ -272,6 +287,12 @@ called out explicitly; everything else is behavior.
 - `rust`: `canonicalize_schema` / `canonicalize_and_hash` return `Result`;
   `verify_trust_bundle` is strict (use `verify_trust_bundle_with_options`
   for first-use trust).
+
+## [1.3.1] - 2026-12-17
+
+Rust crate only, released from the 1.3 line (tag `rust-v1.3.1`): `p256`
+0.14 and `crypto-bigint` 0.7.6 or later for RUSTSEC-2026-0387, minimum Rust
+1.88.
 
 ## [1.4.0-alpha.4] - 2026-06-21
 

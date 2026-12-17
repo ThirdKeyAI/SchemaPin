@@ -1,6 +1,6 @@
 # A2A Verification Context
 
-> **Status:** stable since v1.4.0 — implemented in **Rust, Python, JavaScript, and Go**. Mirrors the AgentPin v0.4 `AllowedDomains` convention so the two trust stacks compose.
+> **Status:** stable since v2.0.0 — implemented in **Rust, Python, JavaScript, and Go**. Mirrors the AgentPin v0.4 `AllowedDomains` convention so the two trust stacks compose.
 
 When agents collaborate over A2A (Agent-to-Agent), a tool schema verified by one agent crosses a trust boundary into another. The standard offline verification answers *"is this schema authentically signed by its provider?"* — but in an A2A flow you also need to answer *"is this provider's domain one the calling agent is allowed to trust?"*
 

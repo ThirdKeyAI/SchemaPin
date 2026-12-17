@@ -2,8 +2,8 @@
 name: schemapin
 title: SchemaPin
 description: Cryptographic tool schema verification to prevent MCP Rug Pull attacks — ECDSA P-256 signing, SHA-256 hashing, TOFU key pinning, .well-known discovery, signed revocation documents, and (v1.4-alpha across all four languages) signature expiration, DNS TXT cross-verification, and schema version binding (lineage chain)
-version: 1.4.0
-stable_version: 1.4.0
+version: 2.0.0
+stable_version: 2.0.0
 ---
 
 # SchemaPin Development Skills Guide

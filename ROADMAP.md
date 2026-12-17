@@ -20,7 +20,8 @@
 | **1.4.0-alpha.2** | 2026-05-01 | Schema version binding (`schema_version` + `previous_hash` lineage chain, all 4 langs) | **Shipped** |
 | **1.4.0-alpha.3** | 2026-05-16 | Canonicalization algorithm id + A2A verification context (all 4 langs) | **Shipped** |
 | **1.4.0-alpha.4** | 2026-06-21 | A2A trust-bundle distribution — bundle signing, merge, TOFU, JSON-RPC (all 4 langs) | **Shipped** |
-| **1.4.0** | 2026-12-16 | Signature lifecycle, version binding, A2A trust — GA (items 7–8 moved to 1.5), security audit fixes | **Shipped** |
+| **1.3.1** | 2026-12-17 | Rust crate only: `p256` 0.14 for RUSTSEC-2026-0387 | **Shipped** |
+| **2.0.0** | 2026-12-17 | Signature lifecycle, version binding, A2A trust — GA as signature format 1.4 (items 7–8 moved to 1.5), security audit fixes. Major version because the Rust API and default verification behavior changed | **Shipped** |
 | **1.5.0** | Q4 2026 | Scan-aware signatures, cross-agent schema cache, multi-key endorsement, permissions, advanced revocation | Planning |
 
 ---
@@ -339,4 +340,4 @@ We welcome input on roadmap priorities:
 
 ---
 
-*Last updated: 2026-12-16 (v1.4.0 stable release in all four languages; items 7–8 descoped to v1.5.0)*
+*Last updated: 2026-12-17 (v2.0.0 stable release in all four languages, signature format 1.4; items 7–8 descoped to v1.5.0)*

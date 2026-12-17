@@ -1,6 +1,6 @@
 {
   "name": "schemapin",
-  "version": "1.4.0",
+  "version": "2.0.0",
   "description": "Cryptographic schema integrity verification for AI tools",
   "main": "src/index.js",
   "type": "module",

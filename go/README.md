@@ -1,6 +1,6 @@
 # SchemaPin Go Implementation
 
-**Version:** v1.4.0
+**Version:** v2.0.0
 
 A Go implementation of the SchemaPin cryptographic protocol for ensuring the integrity and authenticity of tool schemas used by AI agents.
 

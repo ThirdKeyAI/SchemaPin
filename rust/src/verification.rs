@@ -147,7 +147,7 @@ impl VerificationResult {
     /// - A timestamp more than [`EXPIRATION_SKEW_SECONDS`] in the past fails
     ///   with [`ErrorCode::SignatureExpired`] and sets `expired`. With
     ///   `allow_expired` the result stays valid but is marked `expired` and
-    ///   carries a `signature_expired` warning (the pre-1.4.0 "degraded, not
+    ///   carries a `signature_expired` warning (the 1.4.0 alphas' "degraded, not
     ///   failed" behavior).
     /// - A future timestamp just records `expires_at`.
     pub fn with_expiration_policy(mut self, expires_at: Option<&str>, allow_expired: bool) -> Self {

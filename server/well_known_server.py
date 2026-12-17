@@ -53,7 +53,7 @@ from schemapin.crypto import KeyManager as SchemaPinKeyManager  # noqa: E402
 from schemapin.domain import InvalidDomainError, validate_domain  # noqa: E402
 from schemapin.utils import create_well_known_response  # noqa: E402
 
-SERVER_VERSION = "1.4.0"
+SERVER_VERSION = "2.0.0"
 ADMIN_TOKEN_ENV = "SCHEMAPIN_ADMIN_TOKEN"
 
 

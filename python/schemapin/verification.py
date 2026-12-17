@@ -154,7 +154,7 @@ class VerificationResult:
           ``SIGNATURE_EXPIRED`` and sets ``expired = True``. With
           ``allow_expired=True`` the result stays valid but is marked
           ``expired`` and carries a ``signature_expired`` warning
-          (the pre-1.4.0 "degraded, not failed" behavior).
+          (the 1.4.0 alphas' "degraded, not failed" behavior).
         - A future timestamp just records ``expires_at``.
 
         Returns ``self`` for chaining.

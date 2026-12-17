@@ -162,7 +162,7 @@ func (r *VerificationResult) WithExpirationCheck(expiresAt string) *Verification
 //   - A timestamp more than ExpirationSkewSeconds in the past fails with
 //     ErrSignatureExpired and sets Expired. With allowExpired the result stays
 //     Valid but is marked Expired and carries a WarningSignatureExpired
-//     warning (the pre-1.4.0 "degraded, not failed" behavior).
+//     warning (the 1.4.0 alphas' "degraded, not failed" behavior).
 //   - A future timestamp just records ExpiresAt.
 //
 // The receiver may be nil; in that case it is returned unchanged.

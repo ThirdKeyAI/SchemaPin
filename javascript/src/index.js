@@ -123,4 +123,4 @@ export {
     fetchDnsTxt
 } from './dns.js';
 
-export const version = '1.4.0';
+export const version = '2.0.0';

@@ -43,7 +43,7 @@ export function parseRfc3339(value) {
  * - A timestamp more than `skewSeconds` in the past fails with
  *   `SIGNATURE_EXPIRED` and sets `expired = true`. With `allowExpired` the
  *   result stays valid but is marked `expired` and carries a
- *   `signature_expired` warning (the pre-1.4.0 "degraded" behavior).
+ *   `signature_expired` warning (the 1.4.0 alphas' "degraded" behavior).
  * - A future timestamp just records `expires_at`.
  *
  * Mutates and returns the same `result` object for ergonomic chaining.

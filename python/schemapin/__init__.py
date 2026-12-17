@@ -108,7 +108,7 @@ from .verification import (
     verify_schema_with_resolver,
 )
 
-__version__ = "1.4.0"
+__version__ = "2.0.0"
 __all__ = [
     "SchemaPinCore",
     "KeyManager",
